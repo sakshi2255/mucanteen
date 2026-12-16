@@ -42,6 +42,9 @@ export interface Canteen {
   summary?: string;
   banner_url?: string | null;
   is_active: boolean;
+  rush_mode_online_only?: boolean;
+  consecutive_missed_orders?: number;
+  auto_paused_until?: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -95,9 +98,11 @@ export type OrderStatus =
   | 'preparing'           // student sees "Preparing"
   | 'ready_for_pickup'    // student sees "Ready for Pickup"
   | 'picked_up'           // student sees "Collected"
-  | 'not_collected'       // 12-minute timer expired
+  | 'not_collected'       // pickup + grace window expired
   | 'declined'            // operator declined
-  | 'cancelled';          // student cancelled before preparing
+  | 'cancelled';          // student cancelled or 3-min SLA auto-cancelled
+
+export type FlashSaleReviewStatus = 'pending_review' | 'approved' | 'discarded';
 
 export interface Order {
   order_id: string;
@@ -120,10 +125,20 @@ export interface Order {
   pickup_time: string;
   pickup_date: string;
   scheduled_release_at?: string | null;
+  acceptance_deadline?: string | null;
   policy_version: string;
   policy_accepted_at: string | null;
   ready_at: string | null;
   collection_deadline: string | null;
+  grace_deadline?: string | null;
+  late_fee_amount?: number;
+  late_fee_paid?: boolean;
+  late_fee_payment_method?: PaymentMethod | null;
+  late_fee_paid_at?: string | null;
+  flash_sale_status?: FlashSaleReviewStatus | null;
+  refund_amount?: number;
+  refunded_at?: string | null;
+  cancellation_reason?: string | null;
   collected_time: string | null;
   collected_status: 'pending' | 'verified' | 'expired';
   cash_received_at: string | null;
@@ -132,23 +147,43 @@ export interface Order {
   idempotency_key: string;
 }
 
+export interface FlashSaleItem {
+  flash_sale_id: string;
+  original_order_id: string;
+  original_token_display: string;
+  canteen_id: string;
+  canteen_name_snapshot: string;
+  items_snapshot: OrderItemSnapshot[];
+  original_price: number;
+  discounted_price: number;
+  status: 'available' | 'claimed' | 'expired' | 'discarded';
+  approved_by: string;
+  approved_at: string;
+  expires_at: string;
+  claimed_by_user_id?: string | null;
+  claimed_by_name?: string | null;
+  claimed_at?: string | null;
+  created_at: string;
+}
+
 export interface PaymentHistory {
-  payment_id: string;          // Primary Key
-  order_id: string;            // Foreign Key -> orders.order_id
-  user_id: string;             // Foreign Key -> users.user_id
-  canteen_id: string;          // Foreign Key -> canteens.canteen_id
+  payment_id: string;
+  order_id: string;
+  user_id: string;
+  canteen_id: string;
   user_name_snapshot?: string;
   canteen_name_snapshot?: string;
   payment_mode: PaymentMethod;
   price: number;
   payment_status: PaymentStatus;
+  payment_note?: string;
   timestamp: string;
 }
 
 export interface Revenue {
-  revenue_id: string;          // Primary Key (rev_{canteen_id}_{YYYY-MM-DD})
-  canteen_id: string;          // Foreign Key -> canteens.canteen_id
-  date: string;                // YYYY-MM-DD
+  revenue_id: string;
+  canteen_id: string;
+  date: string;
   total_orders: number;
   total_revenue: number;
   updated_at: string;
@@ -209,7 +244,9 @@ export interface AppNotification {
     | 'pickup_warning'
     | 'pickup_failed'
     | 'order_declined'
-    | 'order_cancelled';
+    | 'order_cancelled'
+    | 'late_fee_applied'
+    | 'flash_sale_live';
   is_read: boolean;
   created_at: string;
 }

@@ -1,27 +1,33 @@
 import React, { useState, useEffect } from 'react';
-import { 
-  View, 
-  Text, 
-  ScrollView, 
-  TouchableOpacity, 
-  Alert 
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  Alert,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { 
-  ArrowLeft, 
-  CheckCircle, 
-  Clock, 
-  AlertCircle, 
-  Store, 
-  Timer, 
-  Banknote, 
-  CreditCard 
+import {
+  ArrowLeft,
+  CheckCircle,
+  Clock,
+  AlertCircle,
+  Store,
+  Timer,
+  Banknote,
+  CreditCard,
+  RotateCcw,
 } from 'lucide-react-native';
 import { doc, onSnapshot } from 'firebase/firestore';
 import { db } from '../../config/firebaseConfig';
 import { colors } from '../../config/theme';
-import { updateOrderStatusInFirestore } from '../../services/firestoreService';
+import {
+  updateOrderStatusInFirestore,
+  calculateProgressiveLateFee,
+  markLateFeePaidInFirestore,
+} from '../../services/firestoreService';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { styles } from '../../styles/student/OrderTrackingStyles';
 import type { Order, OrderStatus } from '../../models/types';
 
@@ -30,8 +36,17 @@ interface OrderTrackingScreenProps {
   navigation?: any;
 }
 
+const formatCountdown = (diffMs: number): string => {
+  const totalSecs = Math.max(0, Math.floor(diffMs / 1000));
+  const mins = Math.floor(totalSecs / 60);
+  const secs = totalSecs % 60;
+  return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+};
+
 export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route, navigation }) => {
   const { user } = useAuth();
+  const { showToast } = useToast();
+
   const initialOrder: Order = route?.params?.order || {
     order_id: 'ord_sample_demo',
     token_display: 'A1',
@@ -63,9 +78,9 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
     updated_at: new Date().toISOString(),
     idempotency_key: 'sample',
   };
+
   const [order, setOrder] = useState<Order>(initialOrder);
-  const [timeLeftStr, setTimeLeftStr] = useState<string>('');
-  const [isExpired, setIsExpired] = useState<boolean>(false);
+  const [nowMs, setNowMs] = useState<number>(Date.now());
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -83,28 +98,9 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
   }, [order.order_id]);
 
   useEffect(() => {
-    if (order.order_status !== 'ready_for_pickup' || !order.collection_deadline) return;
-
-    const updateTimer = () => {
-      const deadline = new Date(order.collection_deadline!).getTime();
-      const diffMs = deadline - Date.now();
-
-      if (diffMs <= 0) {
-        setTimeLeftStr('Window Expired (12m)');
-        setIsExpired(true);
-      } else {
-        const totalSecs = Math.floor(diffMs / 1000);
-        const mins = Math.floor(totalSecs / 60);
-        const secs = totalSecs % 60;
-        setTimeLeftStr(`${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')} min`);
-        setIsExpired(false);
-      }
-    };
-
-    updateTimer();
-    const interval = setInterval(updateTimer, 1000);
+    const interval = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(interval);
-  }, [order.order_status, order.collection_deadline]);
+  }, []);
 
   const handleCancelOrder = async () => {
     if (order.order_status !== 'awaiting_acceptance') {
@@ -112,24 +108,45 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
       return;
     }
 
+    Alert.alert('Cancel Order', 'Are you sure you want to cancel this order?', [
+      { text: 'No', style: 'cancel' },
+      {
+        text: 'Yes, Cancel',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await updateOrderStatusInFirestore(order.order_id, 'cancelled', {
+              id: user?.user_id || 'student',
+              name: user?.name || 'Student',
+              role: user?.role_id || 'student',
+            });
+            showToast('Your order was cancelled successfully.', 'info');
+          } catch (e: any) {
+            Alert.alert('Cancellation Error', e.message || 'Could not cancel order.');
+          }
+        },
+      },
+    ]);
+  };
+
+  const handlePayLateFeeOnline = async (feeAmount: number) => {
     Alert.alert(
-      'Cancel Order',
-      'Are you sure you want to cancel this order?',
+      'Pay Late Pickup Fee',
+      `Pay ₹${feeAmount} late fee online now so you can collect your order immediately at the counter?`,
       [
-        { text: 'No', style: 'cancel' },
+        { text: 'Cancel', style: 'cancel' },
         {
-          text: 'Yes, Cancel',
-          style: 'destructive',
+          text: `Pay ₹${feeAmount} Online`,
           onPress: async () => {
             try {
-              await updateOrderStatusInFirestore(
-                order.order_id,
-                'cancelled',
-                { id: user?.user_id || 'student', name: user?.name || 'Student', role: 'student' }
-              );
-              Alert.alert('Order Cancelled', 'Your order was cancelled successfully.');
+              const paid = await markLateFeePaidInFirestore(order.order_id, 'online_demo', {
+                id: user?.user_id || 'student',
+                name: user?.name || 'Student',
+                role: user?.role_id || 'student',
+              });
+              showToast(`Late fee ₹${paid} paid online.`, 'success');
             } catch (e: any) {
-              Alert.alert('Cancellation Error', e.message || 'Could not cancel order.');
+              Alert.alert('Payment Error', e.message || 'Could not process late fee.');
             }
           },
         },
@@ -146,84 +163,170 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
 
   const getStepIndex = (status: OrderStatus) => {
     switch (status) {
-      case 'awaiting_acceptance': return 0;
-      case 'preparing': return 1;
-      case 'ready_for_pickup': return 2;
-      case 'picked_up': return 3;
-      default: return -1;
+      case 'awaiting_acceptance':
+        return 0;
+      case 'preparing':
+        return 1;
+      case 'ready_for_pickup':
+        return 2;
+      case 'picked_up':
+        return 3;
+      default:
+        return -1;
     }
   };
 
   const currentStep = getStepIndex(order.order_status);
   const tokenDisplay = order.token_display || `${order.token_prefix || 'A'}${order.daily_token_number}`;
 
+  // 3-Minute Acceptance SLA Countdown
+  const slaDiffMs =
+    order.order_status === 'awaiting_acceptance' && order.acceptance_deadline
+      ? new Date(order.acceptance_deadline).getTime() - nowMs
+      : null;
+
+  // 12-Minute Pickup Countdown & Progressive ₹5/15m Late Fee
+  const pickupDiffMs =
+    order.order_status === 'ready_for_pickup' && order.collection_deadline
+      ? new Date(order.collection_deadline).getTime() - nowMs
+      : null;
+  const isOverdue = pickupDiffMs !== null && pickupDiffMs <= 0;
+  const { lateFee, overdueMinutes } =
+    order.order_status === 'ready_for_pickup'
+      ? calculateProgressiveLateFee(order.collection_deadline, nowMs)
+      : { lateFee: 0, overdueMinutes: 0 };
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.topHeader}>
-        <TouchableOpacity 
+        <TouchableOpacity
           onPress={() => {
             if (navigation.canGoBack()) navigation.goBack();
             else navigation.navigate('StudentRoot', { screen: 'StudentHome' });
-          }} 
+          }}
           style={styles.backButton}
         >
           <ArrowLeft size={26} color={colors.textPrimary} />
         </TouchableOpacity>
         <Text style={styles.headerTitle}>Order Tracking</Text>
-        <View style={{ width: 26 }} />
+        <View style={styles.headerSpacer} />
       </View>
 
-      <ScrollView style={styles.container} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.scrollContent}
+        showsVerticalScrollIndicator={false}
+      >
         <View style={styles.tokenCard}>
           <Text style={styles.tokenCardSubtitle}>YOUR DIGITAL PICKUP TOKEN</Text>
           <View style={styles.tokenHeroRow}>
             <Text style={styles.tokenHeroNumber}>{tokenDisplay}</Text>
           </View>
-          <Text style={styles.tokenDateText}>
-            Date: {order.token_date} • Asia/Kolkata
-          </Text>
+          <Text style={styles.tokenDateText}>Date: {order.token_date} • Asia/Kolkata</Text>
           <Text style={styles.tokenNotice}>
             Show this token code at the counter when collecting your meal.
           </Text>
         </View>
 
         <View style={styles.paymentInfoCard}>
-          {order.payment_status === 'PAID_ONLINE_DEMO' ? (
+          {order.payment_status === 'REFUNDED' ? (
+            <View style={styles.paymentRow}>
+              <RotateCcw size={22} color="#6D28D9" />
+              <View style={styles.flexCol}>
+                <Text style={[styles.paymentTitle, styles.paymentTitlePurple]}>
+                  Refund Initiated (₹{order.refund_amount || order.total})
+                </Text>
+                <Text style={styles.paymentDesc}>
+                  Online payment has been refunded to your account.
+                </Text>
+              </View>
+            </View>
+          ) : order.payment_status === 'PAID_ONLINE_DEMO' ? (
             <View style={styles.paymentRow}>
               <CreditCard size={22} color={colors.accentGreen} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.paymentTitle, { color: colors.accentGreen }]}>Payment Settled: Paid Online</Text>
+              <View style={styles.flexCol}>
+                <Text style={[styles.paymentTitle, styles.paymentTitleGreen]}>
+                  Payment Settled: Paid Online
+                </Text>
                 <Text style={styles.paymentDesc}>Campus cashless transaction completed</Text>
               </View>
             </View>
           ) : order.payment_status === 'CASH_RECEIVED' ? (
             <View style={styles.paymentRow}>
               <Banknote size={22} color={colors.accentGreen} />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.paymentTitle, { color: colors.accentGreen }]}>Cash Payment Confirmed (₹{order.total})</Text>
+              <View style={styles.flexCol}>
+                <Text style={[styles.paymentTitle, styles.paymentTitleGreen]}>
+                  Cash Payment Confirmed (₹{order.total})
+                </Text>
                 <Text style={styles.paymentDesc}>Cash was collected by the counter operator</Text>
               </View>
             </View>
           ) : (
             <View style={styles.paymentRow}>
               <Banknote size={22} color="#D97706" />
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.paymentTitle, { color: '#D97706' }]}>Cash Due at Counter: ₹{order.total}</Text>
-                <Text style={styles.paymentDesc}>Please pay exact cash to the operator before food handover.</Text>
+              <View style={styles.flexCol}>
+                <Text style={[styles.paymentTitle, styles.paymentTitleAmber]}>
+                  Cash Due at Counter: ₹{order.total}
+                </Text>
+                <Text style={styles.paymentDesc}>
+                  Please pay exact cash to the operator before food handover.
+                </Text>
               </View>
             </View>
           )}
         </View>
 
-        {order.order_status === 'ready_for_pickup' && (
-          <View style={[styles.timerBanner, isExpired && styles.timerExpiredBanner]}>
-            <Timer size={22} color={isExpired ? colors.accentRed : '#B45309'} />
-            <View style={{ flex: 1 }}>
-              <Text style={[styles.timerTitle, isExpired && styles.timerExpiredText]}>Pickup Countdown: {timeLeftStr}</Text>
-              <Text style={styles.timerSub}>
-                {isExpired ? 'Pickup window passed. Please speak with the counter operator.' : 'Your food is hot & ready! Arrive at the counter within 12 minutes.'}
+        {/* 3-Minute Acceptance SLA Notice */}
+        {slaDiffMs !== null && slaDiffMs > 0 && (
+          <View style={styles.slaNoticeCard}>
+            <Clock size={20} color="#1D4ED8" />
+            <View style={styles.flexCol}>
+              <Text style={styles.slaNoticeTitle}>
+                Canteen Response Timer: {formatCountdown(slaDiffMs)}
+              </Text>
+              <Text style={styles.slaNoticeSub}>
+                If the canteen is at peak rush and cannot accept within 3 mins, your order auto-cancels with a full refund.
               </Text>
             </View>
+          </View>
+        )}
+
+        {/* 12-Minute Pickup Countdown + Progressive ₹5/15m Late Fee */}
+        {order.order_status === 'ready_for_pickup' && pickupDiffMs !== null && (
+          <View style={[styles.timerBanner, isOverdue && styles.timerExpiredBanner]}>
+            <View style={styles.timerTopRow}>
+              <Timer size={22} color={isOverdue ? colors.accentRed : '#B45309'} />
+              <View style={styles.flexCol}>
+                <Text style={[styles.timerTitle, isOverdue && styles.timerExpiredText]}>
+                  {isOverdue
+                    ? `Overdue by ${overdueMinutes}m • Late Fee: ₹${lateFee}`
+                    : `Pickup Countdown: ${formatCountdown(pickupDiffMs)} min`}
+                </Text>
+                <Text style={styles.timerSub}>
+                  {isOverdue
+                    ? 'Grace period active. Late fee increases by ₹5 every 15 minutes.'
+                    : 'Your food is hot & ready! Arrive within 12 mins to avoid ₹5/15m late fee.'}
+                </Text>
+              </View>
+            </View>
+
+            {isOverdue && lateFee > 0 && !order.late_fee_paid && (
+              <TouchableOpacity
+                style={styles.lateFeePayBtn}
+                onPress={() => handlePayLateFeeOnline(lateFee)}
+                activeOpacity={0.8}
+              >
+                <Text style={styles.lateFeePayBtnText}>Pay ₹{lateFee} Late Fee Online</Text>
+              </TouchableOpacity>
+            )}
+
+            {isOverdue && order.late_fee_paid && (
+              <View style={styles.lateFeePaidPill}>
+                <Text style={styles.lateFeePaidText}>
+                  Late Fee (₹{order.late_fee_amount || lateFee}) Paid ✓ — Ready for Handover
+                </Text>
+              </View>
+            )}
           </View>
         )}
 
@@ -231,12 +334,14 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
           <View style={styles.canteenIconCircle}>
             <Store size={22} color={colors.primary} />
           </View>
-          <View style={{ marginLeft: 16, flex: 1 }}>
+          <View style={styles.canteenDetailsCol}>
             <Text style={styles.canteenName}>{order.canteen_name_snapshot}</Text>
             <View style={styles.canteenMetaRow}>
               <Clock size={14} color={colors.textSecondary} />
               <Text style={styles.canteenMetaText}>
-                {order.order_type === 'preorder' ? `Preorder for ${order.pickup_time}` : 'Instant Order'}
+                {order.order_type === 'preorder'
+                  ? `Preorder for ${order.pickup_time}`
+                  : 'Instant Order'}
               </Text>
             </View>
           </View>
@@ -253,12 +358,16 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
           ) : order.order_status === 'cancelled' ? (
             <View style={styles.specialStatusBox}>
               <AlertCircle size={26} color={colors.textMuted} />
-              <Text style={styles.cancelledText}>Order was cancelled.</Text>
+              <Text style={styles.cancelledText}>
+                {order.cancellation_reason || 'Order was cancelled.'}
+              </Text>
             </View>
           ) : order.order_status === 'not_collected' ? (
             <View style={styles.specialStatusBox}>
               <AlertCircle size={26} color={colors.accentRed} />
-              <Text style={styles.declinedText}>Order expired (not collected within 12 minutes).</Text>
+              <Text style={styles.declinedText}>
+                Order expired (not collected within the pickup and grace window).
+              </Text>
             </View>
           ) : (
             <View style={styles.stepsList}>
@@ -269,18 +378,30 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
                 return (
                   <View key={step.status} style={styles.stepRow}>
                     <View style={styles.stepIndicatorCol}>
-                      <View style={[styles.stepDot, isPassed && styles.stepDotPassed, isCurrent && styles.stepDotCurrent]}>
+                      <View
+                        style={[
+                          styles.stepDot,
+                          isPassed && styles.stepDotPassed,
+                          isCurrent && styles.stepDotCurrent,
+                        ]}
+                      >
                         {isPassed ? (
                           <CheckCircle size={16} color="#FFFFFF" />
                         ) : (
-                          <View style={[styles.innerMiniDot, isCurrent && styles.innerMiniDotActive]} />
+                          <View
+                            style={[styles.innerMiniDot, isCurrent && styles.innerMiniDotActive]}
+                          />
                         )}
                       </View>
-                      {idx < steps.length - 1 && <View style={[styles.stepLine, isPassed && styles.stepLinePassed]} />}
+                      {idx < steps.length - 1 && (
+                        <View style={[styles.stepLine, isPassed && styles.stepLinePassed]} />
+                      )}
                     </View>
 
                     <View style={styles.stepContent}>
-                      <Text style={[styles.stepLabel, isCurrent && styles.stepLabelActive]}>{step.label}</Text>
+                      <Text style={[styles.stepLabel, isCurrent && styles.stepLabelActive]}>
+                        {step.label}
+                      </Text>
                       <Text style={styles.stepDesc}>{step.desc}</Text>
                     </View>
                   </View>
@@ -306,7 +427,11 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
         </View>
 
         {order.order_status === 'awaiting_acceptance' && (
-          <TouchableOpacity style={styles.cancelBtn} onPress={handleCancelOrder} activeOpacity={0.8}>
+          <TouchableOpacity
+            style={styles.cancelBtn}
+            onPress={handleCancelOrder}
+            activeOpacity={0.8}
+          >
             <Text style={styles.cancelBtnText}>Cancel Order</Text>
           </TouchableOpacity>
         )}
@@ -314,7 +439,8 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
         {order.order_status === 'preparing' && (
           <View style={styles.lockedNotice}>
             <Text style={styles.lockedNoticeText}>
-              Food is currently being prepared in the kitchen. Per university canteen policy, cancellations are no longer permitted.
+              Food is currently being prepared in the kitchen. Per university canteen policy,
+              cancellations are no longer permitted.
             </Text>
           </View>
         )}

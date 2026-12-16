@@ -31,7 +31,16 @@ import type {
   Revenue,
   AppNotification,
   NotificationSettings,
+  FlashSaleItem,
 } from '../models/types';
+
+export const PICKUP_WINDOW_MINUTES = 12;
+export const LATE_FEE_STEP_RS = 5;
+export const LATE_FEE_INTERVAL_MINUTES = 15;
+export const MAX_GRACE_WINDOW_MINUTES = 45; // Up to 3 intervals (₹5, ₹10, ₹15) before not_collected
+export const ACCEPTANCE_SLA_MINUTES = 3;
+export const BUSY_SHIELD_MISSED_LIMIT = 2;
+export const BUSY_SHIELD_PAUSE_MINUTES = 15;
 
 let localOrders: Order[] = [];
 let localCanteens: Canteen[] = [...INITIAL_CANTEENS];
@@ -41,6 +50,29 @@ let localCategories: MenuCategory[] = [...INITIAL_CATEGORIES];
 let localPaymentHistory: PaymentHistory[] = [];
 let localRevenue: Revenue[] = [];
 let localNotifications: AppNotification[] = [];
+
+/**
+ * Calculates progressive late fee: ₹5 for first 15 mins overdue, +₹5 per additional 15 mins.
+ */
+export function calculateProgressiveLateFee(
+  collectionDeadlineIso?: string | null,
+  nowMs: number = Date.now()
+): { lateFee: number; overdueMinutes: number; intervals: number } {
+  if (!collectionDeadlineIso) {
+    return { lateFee: 0, overdueMinutes: 0, intervals: 0 };
+  }
+  const deadlineMs = new Date(collectionDeadlineIso).getTime();
+  if (isNaN(deadlineMs) || nowMs <= deadlineMs) {
+    return { lateFee: 0, overdueMinutes: 0, intervals: 0 };
+  }
+  const overdueMinutes = Math.ceil((nowMs - deadlineMs) / (60 * 1000));
+  const intervals = Math.ceil(overdueMinutes / LATE_FEE_INTERVAL_MINUTES);
+  return {
+    lateFee: intervals * LATE_FEE_STEP_RS,
+    overdueMinutes,
+    intervals,
+  };
+}
 
 export async function initializeFirestoreIfNeeded(): Promise<void> {
   try {
@@ -262,7 +294,8 @@ export async function recordPaymentHistory(payment: Omit<PaymentHistory, 'paymen
 export async function updateDailyRevenue(
   canteenId: string,
   amount: number,
-  date: string = getISTDateString()
+  date: string = getISTDateString(),
+  incrementOrderCount = true
 ): Promise<void> {
   const safeAmount = Number(amount) || 0;
   const revenueId = `rev_${canteenId}_${date}`;
@@ -274,7 +307,7 @@ export async function updateDailyRevenue(
       const currentOrders = Number(data.total_orders) || 0;
       const currentRevenue = Number(data.total_revenue) || 0;
       await updateDoc(ref, {
-        total_orders: currentOrders + 1,
+        total_orders: incrementOrderCount ? currentOrders + 1 : currentOrders,
         total_revenue: currentRevenue + safeAmount,
         updated_at: new Date().toISOString(),
       });
@@ -283,7 +316,7 @@ export async function updateDailyRevenue(
         revenue_id: revenueId,
         canteen_id: canteenId,
         date,
-        total_orders: 1,
+        total_orders: incrementOrderCount ? 1 : 0,
         total_revenue: safeAmount,
         updated_at: new Date().toISOString(),
       };
@@ -307,12 +340,17 @@ export async function createOrderInFirestore(orderInput: {
   policy_version: string;
   policy_accepted: boolean;
 }): Promise<Order> {
+  if (orderInput.canteen.rush_mode_online_only && orderInput.payment_method === 'cash') {
+    throw new Error('This canteen is currently in Rush Mode (Online Payment Only).');
+  }
+
   const targetDateIST = getISTDateString();
   const canteenId = orderInput.canteen.canteen_id;
   const tokenPrefix = (orderInput.canteen.token_prefix || 'A').toUpperCase();
   const orderDocRef = doc(collection(db, 'orders'));
   const orderId = orderDocRef.id;
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const effectiveUserId = orderInput.user.user_id || auth.currentUser?.uid || 'unknown_user';
 
   const paymentStatus: PaymentStatus =
@@ -338,6 +376,11 @@ export async function createOrderInFirestore(orderInput: {
         ? 'preparing'
         : 'awaiting_acceptance';
 
+    const acceptanceDeadline =
+      initialStatus === 'awaiting_acceptance'
+        ? new Date(nowMs + ACCEPTANCE_SLA_MINUTES * 60 * 1000).toISOString()
+        : null;
+
     const newOrder: Order = {
       order_id: orderId,
       token_display: tokenDisplay,
@@ -359,10 +402,20 @@ export async function createOrderInFirestore(orderInput: {
       pickup_time: orderInput.pickup_time,
       pickup_date: targetDateIST,
       scheduled_release_at: orderInput.scheduled_release_at || null,
+      acceptance_deadline: acceptanceDeadline,
       policy_version: orderInput.policy_version,
       policy_accepted_at: orderInput.policy_accepted ? nowIso : null,
       ready_at: null,
       collection_deadline: null,
+      grace_deadline: null,
+      late_fee_amount: 0,
+      late_fee_paid: false,
+      late_fee_payment_method: null,
+      late_fee_paid_at: null,
+      flash_sale_status: null,
+      refund_amount: 0,
+      refunded_at: null,
+      cancellation_reason: null,
       collected_time: null,
       collected_status: 'pending',
       cash_received_at: null,
@@ -416,7 +469,7 @@ export async function createOrderInFirestore(orderInput: {
           createNotificationForUser(op.user_id, {
             order_id: orderId,
             title: `New Order: Token #${createdOrder.token_display}`,
-            body: `New ${orderInput.order_type} order with ${orderInput.items.length} item(s) at ${orderInput.canteen.name}.`,
+            body: `New ${orderInput.order_type} order with ${orderInput.items.length} item(s) at ${orderInput.canteen.name}. Accept within ${ACCEPTANCE_SLA_MINUTES} mins.`,
             type: 'order_placed',
           });
         }
@@ -445,9 +498,11 @@ export async function createOrderInFirestore(orderInput: {
 export async function updateOrderStatusInFirestore(
   orderId: string,
   newStatus: OrderStatus,
-  actor: { id: string; name: string; role: string }
+  actor: { id: string; name: string; role: string },
+  options?: { cancellationReason?: string }
 ): Promise<void> {
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const orderSnap = await getDoc(doc(db, 'orders', orderId));
   const existingOrder = orderSnap.exists()
     ? (orderSnap.data() as Order)
@@ -464,17 +519,63 @@ export async function updateOrderStatusInFirestore(
 
   const updates: Partial<Order> = { order_status: newStatus, updated_at: nowIso };
 
-  if (newStatus === 'ready_for_pickup') {
-    updates.ready_at = nowIso;
-    updates.collection_deadline = new Date(Date.now() + 12 * 60 * 1000).toISOString();
+  if (newStatus === 'preparing' && existingOrder?.canteen_id) {
+    // Operator responded — reset Busy Shield missed counter
+    updateDoc(doc(db, 'canteens', existingOrder.canteen_id), {
+      consecutive_missed_orders: 0,
+      updated_at: nowIso,
+    }).catch(() => {});
   }
-  if (newStatus === 'picked_up') {
-    if (existingOrder?.collection_deadline && Date.now() > new Date(existingOrder.collection_deadline).getTime()) {
-      updates.order_status = 'not_collected';
-      updates.collected_status = 'expired';
-    } else {
-      updates.collected_time = nowIso;
-      updates.collected_status = 'verified';
+
+  if (newStatus === 'ready_for_pickup') {
+    const collectionDeadlineMs = nowMs + PICKUP_WINDOW_MINUTES * 60 * 1000;
+    const graceDeadlineMs = collectionDeadlineMs + MAX_GRACE_WINDOW_MINUTES * 60 * 1000;
+    updates.ready_at = nowIso;
+    updates.collection_deadline = new Date(collectionDeadlineMs).toISOString();
+    updates.grace_deadline = new Date(graceDeadlineMs).toISOString();
+    updates.late_fee_amount = 0;
+    updates.late_fee_paid = false;
+  }
+
+  if (newStatus === 'picked_up' && existingOrder) {
+    const { lateFee } = calculateProgressiveLateFee(existingOrder.collection_deadline, nowMs);
+    if (lateFee > 0 && !existingOrder.late_fee_paid) {
+      await updateDoc(doc(db, 'orders', orderId), {
+        late_fee_amount: lateFee,
+        updated_at: nowIso,
+      });
+      throw new Error(`Late fee of ₹${lateFee} must be collected before handover.`);
+    }
+    updates.collected_time = nowIso;
+    updates.collected_status = 'verified';
+  }
+
+  if (newStatus === 'not_collected') {
+    updates.collected_status = 'expired';
+    updates.flash_sale_status = 'pending_review';
+  }
+
+  if ((newStatus === 'declined' || newStatus === 'cancelled') && existingOrder) {
+    if (options?.cancellationReason) {
+      updates.cancellation_reason = options.cancellationReason;
+    }
+    if (existingOrder.payment_method === 'online_demo' && existingOrder.payment_status !== 'REFUNDED') {
+      updates.payment_status = 'REFUNDED';
+      updates.refund_amount = Number(existingOrder.total) || 0;
+      updates.refunded_at = nowIso;
+
+      await recordPaymentHistory({
+        order_id: orderId,
+        user_id: existingOrder.user_id,
+        canteen_id: existingOrder.canteen_id,
+        user_name_snapshot: existingOrder.user_name_snapshot,
+        canteen_name_snapshot: existingOrder.canteen_name_snapshot,
+        payment_mode: 'online_demo',
+        price: Number(existingOrder.total) || 0,
+        payment_status: 'REFUNDED',
+        payment_note: options?.cancellationReason || `Auto-refund for ${newStatus} order`,
+        timestamp: nowIso,
+      });
     }
   }
 
@@ -499,7 +600,7 @@ export async function updateOrderStatusInFirestore(
       await createNotificationForUser(uId, {
         order_id: orderId,
         title: 'Ready for Pickup!',
-        body: `Your order #${tDisp} at ${cName} is ready! Please collect within 12 minutes.`,
+        body: `Your order #${tDisp} at ${cName} is ready! Collect within ${PICKUP_WINDOW_MINUTES} mins to avoid ₹${LATE_FEE_STEP_RS}/${LATE_FEE_INTERVAL_MINUTES}m late fee.`,
         type: 'order_ready',
       });
     } else if (newStatus === 'picked_up') {
@@ -513,14 +614,16 @@ export async function updateOrderStatusInFirestore(
       await createNotificationForUser(uId, {
         order_id: orderId,
         title: 'Order Declined',
-        body: `Your order #${tDisp} was declined by ${cName}.`,
+        body: `Your order #${tDisp} was declined by ${cName}.${existingOrder.payment_method === 'online_demo' ? ' Refund initiated.' : ''}`,
         type: 'order_declined',
       });
     } else if (newStatus === 'cancelled') {
       await createNotificationForUser(uId, {
         order_id: orderId,
         title: 'Order Cancelled',
-        body: `Your order #${tDisp} has been cancelled.`,
+        body:
+          options?.cancellationReason ||
+          `Your order #${tDisp} has been cancelled.${existingOrder.payment_method === 'online_demo' ? ' Refund initiated.' : ''}`,
         type: 'order_cancelled',
       });
     } else if (newStatus === 'not_collected') {
@@ -545,6 +648,61 @@ export async function updateOrderStatusInFirestore(
     before_data: existingOrder ? { status: existingOrder.order_status } : null,
     after_data: updates as unknown as Record<string, unknown>,
   });
+}
+
+export async function markLateFeePaidInFirestore(
+  orderId: string,
+  paymentMethod: PaymentMethod,
+  actor: { id: string; name: string; role: string }
+): Promise<number> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const orderSnap = await getDoc(doc(db, 'orders', orderId));
+  if (!orderSnap.exists()) throw new Error('Order not found.');
+
+  const existingOrder = orderSnap.data() as Order;
+  const { lateFee } = calculateProgressiveLateFee(existingOrder.collection_deadline, nowMs);
+  const finalLateFee = Math.max(lateFee, Number(existingOrder.late_fee_amount) || 0);
+
+  if (finalLateFee <= 0) return 0;
+
+  await updateDoc(doc(db, 'orders', orderId), {
+    late_fee_amount: finalLateFee,
+    late_fee_paid: true,
+    late_fee_payment_method: paymentMethod,
+    late_fee_paid_at: nowIso,
+    updated_at: nowIso,
+  });
+
+  await recordPaymentHistory({
+    order_id: orderId,
+    user_id: existingOrder.user_id,
+    canteen_id: existingOrder.canteen_id,
+    user_name_snapshot: existingOrder.user_name_snapshot,
+    canteen_name_snapshot: existingOrder.canteen_name_snapshot,
+    payment_mode: paymentMethod,
+    price: finalLateFee,
+    payment_status: paymentMethod === 'cash' ? 'CASH_RECEIVED' : 'PAID_ONLINE_DEMO',
+    payment_note: `Late pickup fee (₹${LATE_FEE_STEP_RS} per ${LATE_FEE_INTERVAL_MINUTES} mins)`,
+    timestamp: nowIso,
+  });
+
+  await updateDailyRevenue(existingOrder.canteen_id, finalLateFee, existingOrder.token_date, false);
+
+  await recordAuditLog({
+    actor_id: actor.id,
+    actor_name_snapshot: actor.name,
+    actor_role: actor.role,
+    action: 'LATE_FEE_PAID',
+    entity_type: 'order',
+    entity_id: orderId,
+    canteen_id: existingOrder.canteen_id,
+    description: `Late fee ₹${finalLateFee} collected via ${paymentMethod} for order ${existingOrder.token_display}`,
+    before_data: { late_fee_paid: false },
+    after_data: { late_fee_paid: true, late_fee_amount: finalLateFee, paymentMethod },
+  });
+
+  return finalLateFee;
 }
 
 export async function markCashReceivedInFirestore(
@@ -596,18 +754,75 @@ export async function markCashReceivedInFirestore(
   });
 }
 
+/**
+ * Automated timer engine:
+ * 1. Enforces 3-min acceptance SLA + Busy Shield auto-pause.
+ * 2. Sends 2-min pickup warning, applies progressive ₹5/15m late fee, and expires after grace window.
+ */
 export async function checkAndExpireOrders(canteenId?: string): Promise<number> {
   const now = Date.now();
   let expiredCount = 0;
-  const ordersToCheck = localOrders.filter(
+
+  // 1. Enforce 3-minute Acceptance SLA & Busy Shield
+  const pendingOrders = localOrders.filter(
+    (o) =>
+      o.order_status === 'awaiting_acceptance' &&
+      (!canteenId || o.canteen_id === canteenId) &&
+      o.acceptance_deadline
+  );
+
+  for (const order of pendingOrders) {
+    const slaMs = new Date(order.acceptance_deadline!).getTime();
+    if (!isNaN(slaMs) && now > slaMs) {
+      await updateOrderStatusInFirestore(
+        order.order_id,
+        'cancelled',
+        { id: 'system', name: 'SLA Auto-Cancel Engine', role: 'system' },
+        {
+          cancellationReason:
+            'Canteen is currently at peak rush. Order auto-cancelled after 3 mins. Try another canteen.',
+        }
+      );
+
+      try {
+        const canteenRef = doc(db, 'canteens', order.canteen_id);
+        const canteenSnap = await getDoc(canteenRef);
+        if (canteenSnap.exists()) {
+          const cData = canteenSnap.data() as Canteen;
+          const nextMissed = (Number(cData.consecutive_missed_orders) || 0) + 1;
+          if (nextMissed >= BUSY_SHIELD_MISSED_LIMIT) {
+            await updateDoc(canteenRef, {
+              is_open: false,
+              consecutive_missed_orders: 0,
+              auto_paused_until: new Date(now + BUSY_SHIELD_PAUSE_MINUTES * 60 * 1000).toISOString(),
+              updated_at: new Date(now).toISOString(),
+            });
+          } else {
+            await updateDoc(canteenRef, {
+              consecutive_missed_orders: nextMissed,
+              updated_at: new Date(now).toISOString(),
+            });
+          }
+        }
+      } catch {}
+
+      expiredCount++;
+    }
+  }
+
+  // 2. Enforce 12-min Pickup Window + Progressive ₹5/15m Late Fee + Grace Expiry
+  const readyOrders = localOrders.filter(
     (o) =>
       o.order_status === 'ready_for_pickup' &&
       (!canteenId || o.canteen_id === canteenId) &&
       o.collection_deadline
   );
 
-  for (const order of ordersToCheck) {
+  for (const order of readyOrders) {
     const deadlineMs = new Date(order.collection_deadline!).getTime();
+    const graceMs = order.grace_deadline
+      ? new Date(order.grace_deadline).getTime()
+      : deadlineMs + MAX_GRACE_WINDOW_MINUTES * 60 * 1000;
     const diffMs = deadlineMs - now;
 
     if (diffMs > 0 && diffMs <= 2 * 60 * 1000) {
@@ -618,13 +833,30 @@ export async function checkAndExpireOrders(canteenId?: string): Promise<number> 
         await createNotificationForUser(order.user_id, {
           order_id: order.order_id,
           title: 'Pickup Deadline Soon!',
-          body: `You have 2 minutes left to collect order #${order.token_display} from ${order.canteen_name_snapshot}.`,
+          body: `2 mins left to collect #${order.token_display} from ${order.canteen_name_snapshot} before ₹${LATE_FEE_STEP_RS} late fee applies.`,
           type: 'pickup_warning',
         });
       }
     }
 
-    if (diffMs <= 0) {
+    if (now > deadlineMs && now <= graceMs) {
+      const { lateFee } = calculateProgressiveLateFee(order.collection_deadline, now);
+      if (lateFee > (Number(order.late_fee_amount) || 0)) {
+        await updateDoc(doc(db, 'orders', order.order_id), {
+          late_fee_amount: lateFee,
+          updated_at: new Date(now).toISOString(),
+        }).catch(() => {});
+
+        await createNotificationForUser(order.user_id, {
+          order_id: order.order_id,
+          title: `Late Fee Applied: ₹${lateFee}`,
+          body: `Order #${order.token_display} is overdue. Current late fee is ₹${lateFee} (+₹${LATE_FEE_STEP_RS} every ${LATE_FEE_INTERVAL_MINUTES} mins).`,
+          type: 'late_fee_applied',
+        });
+      }
+    }
+
+    if (now > graceMs) {
       await updateOrderStatusInFirestore(order.order_id, 'not_collected', {
         id: 'system',
         name: 'Automated Timer System',
@@ -633,7 +865,192 @@ export async function checkAndExpireOrders(canteenId?: string): Promise<number> 
       expiredCount++;
     }
   }
+
   return expiredCount;
+}
+
+// ==========================================
+// FLASH-SALE SYSTEM (UNCOLLECTED ORDERS)
+// ==========================================
+
+export async function approveOrderForFlashSale(
+  order: Order,
+  discountedPrice: number,
+  validMinutes: number,
+  actor: { id: string; name: string; role: string }
+): Promise<FlashSaleItem> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const flashSaleId = `fs_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
+
+  const flashSale: FlashSaleItem = {
+    flash_sale_id: flashSaleId,
+    original_order_id: order.order_id,
+    original_token_display: order.token_display,
+    canteen_id: order.canteen_id,
+    canteen_name_snapshot: order.canteen_name_snapshot,
+    items_snapshot: order.items_snapshot,
+    original_price: Number(order.total) || 0,
+    discounted_price: Math.max(1, Number(discountedPrice) || 1),
+    status: 'available',
+    approved_by: actor.name,
+    approved_at: nowIso,
+    expires_at: new Date(nowMs + validMinutes * 60 * 1000).toISOString(),
+    claimed_by_user_id: null,
+    claimed_by_name: null,
+    claimed_at: null,
+    created_at: nowIso,
+  };
+
+  await setDoc(doc(db, 'flashSales', flashSaleId), flashSale);
+  await updateDoc(doc(db, 'orders', order.order_id), {
+    flash_sale_status: 'approved',
+    updated_at: nowIso,
+  });
+
+  await recordAuditLog({
+    actor_id: actor.id,
+    actor_name_snapshot: actor.name,
+    actor_role: actor.role,
+    action: 'FLASH_SALE_APPROVED',
+    entity_type: 'flashSale',
+    entity_id: flashSaleId,
+    canteen_id: order.canteen_id,
+    description: `Uncollected order #${order.token_display} approved for Flash Sale at ₹${flashSale.discounted_price}`,
+    before_data: { original_price: order.total },
+    after_data: flashSale as unknown as Record<string, unknown>,
+  });
+
+  return flashSale;
+}
+
+export async function discardUncollectedOrder(
+  orderId: string,
+  canteenId: string,
+  actor: { id: string; name: string; role: string }
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+  await updateDoc(doc(db, 'orders', orderId), {
+    flash_sale_status: 'discarded',
+    updated_at: nowIso,
+  });
+
+  await recordAuditLog({
+    actor_id: actor.id,
+    actor_name_snapshot: actor.name,
+    actor_role: actor.role,
+    action: 'UNCOLLECTED_ORDER_DISCARDED',
+    entity_type: 'order',
+    entity_id: orderId,
+    canteen_id: canteenId,
+    description: 'Operator discarded uncollected order after food safety check.',
+    before_data: null,
+    after_data: { flash_sale_status: 'discarded' },
+  });
+}
+
+export function listenActiveFlashSales(
+  callback: (items: FlashSaleItem[]) => void
+): Unsubscribe {
+  try {
+    const q = query(collection(db, 'flashSales'), where('status', '==', 'available'));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const now = Date.now();
+        const items = snapshot.docs
+          .map((d) => d.data() as FlashSaleItem)
+          .filter((item) => new Date(item.expires_at).getTime() > now)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+        callback(items);
+      },
+      (error) => {
+        console.warn('Flash sales listener error:', error.message);
+        callback([]);
+      }
+    );
+  } catch {
+    callback([]);
+    return () => {};
+  }
+}
+
+export async function claimFlashSaleItem(
+  flashSaleId: string,
+  buyer: UserProfile
+): Promise<FlashSaleItem> {
+  const nowIso = new Date().toISOString();
+  const saleRef = doc(db, 'flashSales', flashSaleId);
+  let claimedItem: FlashSaleItem | null = null;
+
+  await runTransaction(db, async (transaction) => {
+    const snap = await transaction.get(saleRef);
+    if (!snap.exists()) throw new Error('Flash sale item not found.');
+    const data = snap.data() as FlashSaleItem;
+    if (data.status !== 'available') {
+      throw new Error('Sorry, this Flash Sale meal was just claimed by someone else.');
+    }
+    if (Date.now() > new Date(data.expires_at).getTime()) {
+      throw new Error('This Flash Sale offer has expired.');
+    }
+
+    claimedItem = {
+      ...data,
+      status: 'claimed',
+      claimed_by_user_id: buyer.user_id,
+      claimed_by_name: buyer.name,
+      claimed_at: nowIso,
+    };
+    transaction.update(saleRef, {
+      status: 'claimed',
+      claimed_by_user_id: buyer.user_id,
+      claimed_by_name: buyer.name,
+      claimed_at: nowIso,
+    });
+  });
+
+  if (!claimedItem) throw new Error('Could not claim Flash Sale item.');
+  const finalized = claimedItem as FlashSaleItem;
+
+  await recordPaymentHistory({
+    order_id: finalized.original_order_id,
+    user_id: buyer.user_id,
+    canteen_id: finalized.canteen_id,
+    user_name_snapshot: buyer.name,
+    canteen_name_snapshot: finalized.canteen_name_snapshot,
+    payment_mode: 'online_demo',
+    price: finalized.discounted_price,
+    payment_status: 'PAID_ONLINE_DEMO',
+    payment_note: `Flash Sale Claim (#${finalized.original_token_display})`,
+    timestamp: nowIso,
+  });
+
+  await updateDailyRevenue(finalized.canteen_id, finalized.discounted_price, getISTDateString(), false);
+
+  return finalized;
+}
+
+export async function toggleRushModeOnlineOnly(
+  canteenId: string,
+  enabled: boolean,
+  actor: { id: string; name: string; role: string }
+): Promise<void> {
+  await updateDoc(doc(db, 'canteens', canteenId), {
+    rush_mode_online_only: enabled,
+    updated_at: new Date().toISOString(),
+  });
+  await recordAuditLog({
+    actor_id: actor.id,
+    actor_name_snapshot: actor.name,
+    actor_role: actor.role,
+    action: enabled ? 'RUSH_MODE_ENABLED' : 'RUSH_MODE_DISABLED',
+    entity_type: 'canteen',
+    entity_id: canteenId,
+    canteen_id: canteenId,
+    description: `Prepaid-only Rush Mode ${enabled ? 'enabled' : 'disabled'}`,
+    before_data: null,
+    after_data: { rush_mode_online_only: enabled },
+  });
 }
 
 export async function toggleFavouriteCanteen(userId: string, canteenId: string): Promise<string[]> {
@@ -799,7 +1216,12 @@ export async function toggleCanteenStatus(
   isOpen: boolean,
   actor: { id: string; name: string; role: string }
 ): Promise<void> {
-  await updateDoc(doc(db, 'canteens', canteenId), { is_open: isOpen, updated_at: new Date().toISOString() });
+  await updateDoc(doc(db, 'canteens', canteenId), {
+    is_open: isOpen,
+    consecutive_missed_orders: 0,
+    auto_paused_until: null,
+    updated_at: new Date().toISOString(),
+  });
   await recordAuditLog({
     actor_id: actor.id,
     actor_name_snapshot: actor.name,

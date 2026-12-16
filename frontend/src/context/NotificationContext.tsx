@@ -44,7 +44,6 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     settingsRef.current = settings;
   }, [settings]);
 
-  // Check permission status on mount and when returning from System Settings
   const refreshPermissionStatus = useCallback(async () => {
     const { status } = await Notifications.getPermissionsAsync();
     setPermissionGranted(status === 'granted');
@@ -58,7 +57,6 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => sub.remove();
   }, [refreshPermissionStatus]);
 
-  // Ask for permission & register Expo Push Token when user logs in
   useEffect(() => {
     if (!user?.user_id) return;
     registerAndSavePushToken(user.user_id).then((token) => {
@@ -67,7 +65,6 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     });
   }, [user?.user_id, refreshPermissionStatus]);
 
-  // Periodic check for 2-min warning and auto-expiring orders
   useEffect(() => {
     const timer = setInterval(() => {
       checkAndExpireOrders().catch(() => {});
@@ -75,12 +72,12 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => clearInterval(timer);
   }, []);
 
-  // Listen to Firestore notifications in real time & fire native OS notifications for new ones
   useEffect(() => {
+    seenIdsRef.current.clear();
+    initialLoadRef.current = true;
+
     if (!user?.user_id) {
       setNotifications([]);
-      seenIdsRef.current.clear();
-      initialLoadRef.current = true;
       return;
     }
 
@@ -109,7 +106,6 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     return () => unsubscribe();
   }, [user?.user_id]);
 
-  // Load notification settings
   useEffect(() => {
     if (!user?.user_id) {
       setSettings(null);

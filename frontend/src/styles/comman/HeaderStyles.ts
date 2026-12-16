@@ -25,13 +25,18 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
   },
   logoBox: {
-    width: 32,
-    height: 32,
+    width: 36,
+    height: 36,
     borderRadius: borderRadius.md,
-    backgroundColor: colors.primary,
+    overflow: 'hidden',
+    backgroundColor: '#086E75',
     justifyContent: 'center',
     alignItems: 'center',
     marginRight: spacing.sm,
+  },
+  logoImage: {
+    width: '100%',
+    height: '100%',
   },
   textContainer: {
     flex: 1,

@@ -1,7 +1,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { View, Text, ScrollView, TextInput, TouchableOpacity, StatusBar } from 'react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  TextInput,
+  TouchableOpacity,
+  StatusBar,
+  Alert,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Search, ArrowRight, Store, Heart } from 'lucide-react-native';
+import { Search, ArrowRight, Store, Heart, Zap } from 'lucide-react-native';
 import { colors } from '../../config/theme';
 import { Header } from '../../components/common/Header';
 import { PromotionalBanner } from '../../components/common/PromotionalBanner';
@@ -13,9 +21,11 @@ import { useToast } from '../../context/ToastContext';
 import {
   listenCanteens,
   listenPromotions,
+  listenActiveFlashSales,
+  claimFlashSaleItem,
   initializeFirestoreIfNeeded,
 } from '../../services/firestoreService';
-import type { Canteen, Promotion } from '../../models/types';
+import type { Canteen, Promotion, FlashSaleItem } from '../../models/types';
 import { styles } from '../../styles/student/StudentHomeStyles';
 
 interface StudentHomeScreenProps {
@@ -29,6 +39,7 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
 
   const [canteens, setCanteens] = useState<Canteen[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
+  const [flashSales, setFlashSales] = useState<FlashSaleItem[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBuilding, setSelectedBuilding] = useState<string>('all');
   const [favouriteIds, setFavouriteIds] = useState<string[]>(user?.favourite_canteen_ids || []);
@@ -41,9 +52,11 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
     initializeFirestoreIfNeeded();
     const unsubCanteens = listenCanteens((data) => setCanteens(data));
     const unsubPromos = listenPromotions((data) => setPromotions(data));
+    const unsubFlash = listenActiveFlashSales((data) => setFlashSales(data));
     return () => {
       unsubCanteens();
       unsubPromos();
+      unsubFlash();
     };
   }, []);
 
@@ -59,6 +72,32 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
       return;
     }
     navigation.navigate('CanteenMenu', { canteen });
+  };
+
+  const handleClaimFlashSale = (sale: FlashSaleItem) => {
+    if (!user) return;
+    Alert.alert(
+      'Claim Flash Sale Meal',
+      `Claim this ready meal from ${sale.canteen_name_snapshot} for ₹${sale.discounted_price} (Original ₹${sale.original_price})? Collect immediately at the counter.`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: `Pay ₹${sale.discounted_price} & Claim`,
+          onPress: async () => {
+            try {
+              await claimFlashSaleItem(sale.flash_sale_id, user);
+              showToast(
+                `Flash Sale claimed! Show token #${sale.original_token_display} at ${sale.canteen_name_snapshot}.`,
+                'success',
+                'Flash Sale Claimed'
+              );
+            } catch (err: any) {
+              showToast(err.message || 'Could not claim Flash Sale.', 'error');
+            }
+          },
+        },
+      ]
+    );
   };
 
   const filteredCanteens = useMemo(() => {
@@ -173,6 +212,67 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
           </ScrollView>
         </View>
 
+        {/* Live Flash Sale Section (Uncollected Food-Safe Deals) */}
+        {flashSales.length > 0 && (
+          <View style={styles.flashSection}>
+            <View style={styles.flashSectionHeader}>
+              <View style={styles.flashTitleRow}>
+                <Zap size={16} color="#6D28D9" />
+                <Text style={styles.flashSectionTitle}>LIVE FLASH SALES</Text>
+              </View>
+              <View style={styles.flashLiveBadge}>
+                <Text style={styles.flashLiveBadgeText}>{flashSales.length} Available</Text>
+              </View>
+            </View>
+
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.flashScrollContent}
+            >
+              {flashSales.map((sale) => {
+                const minsLeft = Math.max(
+                  1,
+                  Math.ceil((new Date(sale.expires_at).getTime() - Date.now()) / 60000)
+                );
+                const itemsSummary = (sale.items_snapshot || [])
+                  .map((i) => `${i.quantity}x ${i.item_name}`)
+                  .join(', ');
+
+                return (
+                  <View key={sale.flash_sale_id} style={styles.flashCard}>
+                    <View style={styles.flashCardTopRow}>
+                      <View style={styles.flashTag}>
+                        <Text style={styles.flashTagText}>READY NOW</Text>
+                      </View>
+                      <Text style={styles.flashExpiryText}>{minsLeft}m left</Text>
+                    </View>
+                    <Text style={styles.flashCanteenName} numberOfLines={1}>
+                      {sale.canteen_name_snapshot}
+                    </Text>
+                    <Text style={styles.flashItemsText} numberOfLines={2}>
+                      {itemsSummary || 'Assorted Meal'}
+                    </Text>
+                    <View style={styles.flashBottomRow}>
+                      <View style={styles.flashPriceRow}>
+                        <Text style={styles.flashDiscountPrice}>₹{sale.discounted_price}</Text>
+                        <Text style={styles.flashOriginalPrice}>₹{sale.original_price}</Text>
+                      </View>
+                      <TouchableOpacity
+                        style={styles.flashClaimBtn}
+                        onPress={() => handleClaimFlashSale(sale)}
+                        activeOpacity={0.8}
+                      >
+                        <Text style={styles.flashClaimBtnText}>Claim</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>CAMPUS DINING OPTIONS</Text>
           <Text style={styles.canteenCountText}>{filteredCanteens.length} Canteens</Text>
@@ -200,7 +300,6 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
         </View>
       </ScrollView>
 
-      {/* Docked bottom stack: Cart Bar sits cleanly above LiveOrderBanner with zero overlap */}
       <View style={styles.bottomDock}>
         {cartItems.length > 0 && (
           <View style={styles.stickyCartBar}>

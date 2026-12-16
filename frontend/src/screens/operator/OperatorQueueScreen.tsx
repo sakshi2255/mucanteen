@@ -1,38 +1,71 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { View, Text, FlatList, TouchableOpacity, Alert } from 'react-native';
+import {
+  View,
+  Text,
+  FlatList,
+  TouchableOpacity,
+  Alert,
+  Modal,
+  TextInput,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ArrowLeft } from 'lucide-react-native';
+import { ArrowLeft, ChefHat, Clock, X } from 'lucide-react-native';
 import { colors } from '../../config/theme';
 import { styles } from '../../styles/operator/OperatorQueueStyles';
 import { OrderCardCompact } from '../../components/common/OrderCardCompact';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import {
   listenOperatorOrders,
   updateOrderStatusInFirestore,
   markCashReceivedInFirestore,
+  markLateFeePaidInFirestore,
+  approveOrderForFlashSale,
+  discardUncollectedOrder,
+  calculateProgressiveLateFee,
   checkAndExpireOrders,
 } from '../../services/firestoreService';
-import type { Order } from '../../models/types';
+import type { Order, PaymentMethod } from '../../models/types';
 
 interface OperatorQueueScreenProps {
   navigation: any;
   route?: { params?: { initialTab?: 'active' | 'ready' | 'completed' | 'declined' } };
 }
 
+const formatSeconds = (totalSeconds: number): string => {
+  const clamped = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+};
+
 export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ navigation, route }) => {
   const { user } = useAuth();
+  const { showToast } = useToast();
   const assignedCanteenId = user?.assigned_canteen_ids?.[0] || 'canteen_main_1';
 
   const [orders, setOrders] = useState<Order[]>([]);
+  const [nowMs, setNowMs] = useState<number>(Date.now());
   const [activeTab, setActiveTab] = useState<'active' | 'ready' | 'completed' | 'declined'>(
     route?.params?.initialTab || 'active'
   );
+
+  // Flash Sale Approval Modal state
+  const [flashModalOrder, setFlashModalOrder] = useState<Order | null>(null);
+  const [discountPrice, setDiscountPrice] = useState('');
+  const [validMinutes, setValidMinutes] = useState('20');
 
   useEffect(() => {
     if (route?.params?.initialTab) {
       setActiveTab(route.params.initialTab);
     }
   }, [route?.params?.initialTab]);
+
+  // 1-second live tick for SLA & late-fee timers
+  useEffect(() => {
+    const tick = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, []);
 
   useEffect(() => {
     const unsub = listenOperatorOrders(assignedCanteenId, (data) => {
@@ -79,6 +112,20 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
     role: 'operator',
   };
 
+  // Kitchen Batch Summary: groups all active 'preparing' items across orders
+  const kitchenBatch = useMemo(() => {
+    const preparingOrders = orders.filter((o) => o.order_status === 'preparing');
+    const counts = new Map<string, number>();
+    preparingOrders.forEach((order) => {
+      (order.items_snapshot || []).forEach((item) => {
+        counts.set(item.item_name, (counts.get(item.item_name) || 0) + (Number(item.quantity) || 1));
+      });
+    });
+    return Array.from(counts.entries())
+      .map(([name, qty]) => ({ name, qty }))
+      .sort((a, b) => b.qty - a.qty);
+  }, [orders]);
+
   const handleAcceptOrder = async (order: Order) => {
     try {
       await updateOrderStatusInFirestore(order.order_id, 'preparing', actor);
@@ -115,7 +162,7 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
           onPress: async () => {
             try {
               await markCashReceivedInFirestore(order.order_id, actor);
-              Alert.alert('Payment Recorded', `Cash payment of ₹${order.total} recorded. You can now mark order Ready.`);
+              showToast(`Cash ₹${order.total} recorded.`, 'success');
             } catch (e: any) {
               Alert.alert('Error', e.message || 'Could not record cash payment.');
             }
@@ -140,7 +187,25 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
     }
   };
 
+  const handleCollectLateFee = async (order: Order, method: PaymentMethod) => {
+    try {
+      const fee = await markLateFeePaidInFirestore(order.order_id, method, actor);
+      showToast(`Late fee ₹${fee} collected (${method === 'cash' ? 'Cash' : 'Online'}).`, 'success');
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Could not record late fee.');
+    }
+  };
+
   const handleMarkCollected = async (order: Order) => {
+    const { lateFee } = calculateProgressiveLateFee(order.collection_deadline, nowMs);
+    if (lateFee > 0 && !order.late_fee_paid) {
+      Alert.alert(
+        'Late Fee Pending',
+        `This order is overdue. Please collect the ₹${lateFee} late fee first using the orange bar below the card.`
+      );
+      return;
+    }
+
     Alert.alert(
       'Confirm Handover',
       `Verify customer token ${order.token_display || `#${order.daily_token_number}`} and handover food?`,
@@ -151,8 +216,55 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
           onPress: async () => {
             try {
               await updateOrderStatusInFirestore(order.order_id, 'picked_up', actor);
+              showToast(`Order #${order.token_display} handed over.`, 'success');
             } catch (e: any) {
               Alert.alert('Error', e.message || 'Could not mark order picked up.');
+            }
+          },
+        },
+      ]
+    );
+  };
+
+  const openFlashSaleModal = (order: Order) => {
+    const suggestedPrice = Math.max(10, Math.round((Number(order.total) || 20) * 0.5));
+    setDiscountPrice(String(suggestedPrice));
+    setValidMinutes('20');
+    setFlashModalOrder(order);
+  };
+
+  const handleConfirmFlashSale = async () => {
+    if (!flashModalOrder) return;
+    const priceNum = Number(discountPrice);
+    const minsNum = Number(validMinutes) || 20;
+    if (isNaN(priceNum) || priceNum <= 0) {
+      showToast('Enter a valid discounted price.', 'error');
+      return;
+    }
+    try {
+      await approveOrderForFlashSale(flashModalOrder, priceNum, minsNum, actor);
+      showToast(`Order #${flashModalOrder.token_display} is now live on Flash Sale!`, 'success');
+      setFlashModalOrder(null);
+    } catch (e: any) {
+      Alert.alert('Error', e.message || 'Could not publish Flash Sale.');
+    }
+  };
+
+  const handleDiscardUncollected = (order: Order) => {
+    Alert.alert(
+      'Discard Food',
+      `Mark uncollected order #${order.token_display} as discarded (not safe for Flash Sale)?`,
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Discard',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              await discardUncollectedOrder(order.order_id, order.canteen_id, actor);
+              showToast('Order marked as discarded.', 'info');
+            } catch (e: any) {
+              Alert.alert('Error', e.message || 'Could not discard order.');
             }
           },
         },
@@ -211,6 +323,28 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
         </TouchableOpacity>
       </View>
 
+      {/* Kitchen Batch Summary Bar */}
+      {activeTab === 'active' && kitchenBatch.length > 0 && (
+        <View style={styles.batchBar}>
+          <View style={styles.batchHeaderRow}>
+            <View style={styles.batchTitleRow}>
+              <ChefHat size={14} color={colors.primaryDark} />
+              <Text style={styles.batchTitle}>KITCHEN BATCH SUMMARY (TO MAKE NOW)</Text>
+            </View>
+            <Text style={styles.batchCountText}>{kitchenBatch.length} dishes</Text>
+          </View>
+          <View style={styles.batchChipsRow}>
+            {kitchenBatch.map((b) => (
+              <View key={b.name} style={styles.batchChip}>
+                <Text style={styles.batchChipText}>
+                  {b.qty}x {b.name}
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+
       <View style={styles.container}>
         {filteredOrders.length === 0 ? (
           <View style={styles.emptyContainer}>
@@ -225,20 +359,181 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
             keyExtractor={(item) => item.order_id}
             contentContainerStyle={styles.listContent}
             showsVerticalScrollIndicator={false}
-            renderItem={({ item }) => (
-              <OrderCardCompact
-                order={item}
-                isOperatorView={true}
-                onAccept={handleAcceptOrder}
-                onDecline={handleDeclineOrder}
-                onMarkCashReceived={handleMarkCashReceived}
-                onMarkReady={handleMarkReady}
-                onMarkCollected={handleMarkCollected}
-              />
-            )}
+            renderItem={({ item }) => {
+              // 3-Minute Acceptance SLA Countdown
+              const slaRemainingSec =
+                item.order_status === 'awaiting_acceptance' && item.acceptance_deadline
+                  ? Math.ceil((new Date(item.acceptance_deadline).getTime() - nowMs) / 1000)
+                  : null;
+              const isSlaUrgent = slaRemainingSec !== null && slaRemainingSec <= 60;
+
+              // Progressive ₹5/15m Late Fee Check
+              const { lateFee, overdueMinutes } =
+                item.order_status === 'ready_for_pickup'
+                  ? calculateProgressiveLateFee(item.collection_deadline, nowMs)
+                  : { lateFee: 0, overdueMinutes: 0 };
+
+              const isUncollected = item.order_status === 'not_collected';
+
+              return (
+                <View style={styles.orderWrapper}>
+                  {slaRemainingSec !== null && (
+                    <View style={[styles.slaBanner, isSlaUrgent && styles.slaBannerUrgent]}>
+                      <View style={styles.slaTextRow}>
+                        <Clock size={12} color={isSlaUrgent ? '#B91C1C' : '#92400E'} />
+                        <Text style={[styles.slaText, isSlaUrgent && styles.slaTextUrgent]}>
+                          Accept within {formatSeconds(slaRemainingSec)} (Auto-cancels after SLA)
+                        </Text>
+                      </View>
+                    </View>
+                  )}
+
+                  <OrderCardCompact
+                    order={item}
+                    isOperatorView={true}
+                    onAccept={handleAcceptOrder}
+                    onDecline={handleDeclineOrder}
+                    onMarkCashReceived={handleMarkCashReceived}
+                    onMarkReady={handleMarkReady}
+                    onMarkCollected={handleMarkCollected}
+                  />
+
+                  {/* Progressive ₹5/15m Late Fee Bar */}
+                  {item.order_status === 'ready_for_pickup' && lateFee > 0 && (
+                    <View style={styles.lateFeeBar}>
+                      <View style={styles.lateFeeHeaderRow}>
+                        <View>
+                          <Text style={styles.lateFeeTitle}>
+                            Late Pickup Fee: ₹{lateFee}
+                          </Text>
+                          <Text style={styles.lateFeeSub}>
+                            Overdue by {overdueMinutes} min (₹5 per 15 min)
+                          </Text>
+                        </View>
+                        {item.late_fee_paid && (
+                          <View style={styles.lateFeePaidBadge}>
+                            <Text style={styles.lateFeePaidText}>PAID</Text>
+                          </View>
+                        )}
+                      </View>
+
+                      {!item.late_fee_paid && (
+                        <View style={styles.lateFeeActionsRow}>
+                          <TouchableOpacity
+                            style={styles.lateFeeCashBtn}
+                            onPress={() => handleCollectLateFee(item, 'cash')}
+                          >
+                            <Text style={styles.lateFeeBtnText}>Collect ₹{lateFee} Cash</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.lateFeeOnlineBtn}
+                            onPress={() => handleCollectLateFee(item, 'online_demo')}
+                          >
+                            <Text style={styles.lateFeeBtnText}>Mark ₹{lateFee} Online</Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
+                    </View>
+                  )}
+
+                  {/* Uncollected Order -> Flash Sale Review Bar */}
+                  {isUncollected && (
+                    <View style={styles.flashReviewBar}>
+                      <Text style={styles.flashReviewTitle}>Uncollected Order Review</Text>
+                      {item.flash_sale_status === 'approved' ? (
+                        <View style={styles.flashStatusPill}>
+                          <Text style={styles.flashStatusText}>Approved for Flash Sale</Text>
+                        </View>
+                      ) : item.flash_sale_status === 'discarded' ? (
+                        <View style={styles.flashStatusPill}>
+                          <Text style={styles.flashStatusText}>Discarded (Food Safety)</Text>
+                        </View>
+                      ) : (
+                        <>
+                          <Text style={styles.flashReviewSub}>
+                            Check food freshness before approving for discounted Flash Sale.
+                          </Text>
+                          <View style={styles.flashActionsRow}>
+                            <TouchableOpacity
+                              style={styles.flashApproveBtn}
+                              onPress={() => openFlashSaleModal(item)}
+                            >
+                              <Text style={styles.flashApproveText}>Approve Flash Sale</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.flashDiscardBtn}
+                              onPress={() => handleDiscardUncollected(item)}
+                            >
+                              <Text style={styles.flashDiscardText}>Discard</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </>
+                      )}
+                    </View>
+                  )}
+                </View>
+              );
+            }}
           />
         )}
       </View>
+
+      {/* Flash Sale Approval Modal */}
+      <Modal
+        visible={flashModalOrder !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setFlashModalOrder(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Approve Flash Sale</Text>
+              <TouchableOpacity onPress={() => setFlashModalOrder(null)}>
+                <X size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalSub}>
+              Token #{flashModalOrder?.token_display} • Original Total: ₹{flashModalOrder?.total}
+            </Text>
+
+            <Text style={styles.inputLabel}>Discounted Flash Sale Price (₹)</Text>
+            <TextInput
+              style={styles.modalInput}
+              keyboardType="numeric"
+              value={discountPrice}
+              onChangeText={setDiscountPrice}
+              placeholder="e.g. 30"
+              placeholderTextColor={colors.textMuted}
+            />
+
+            <Text style={styles.inputLabel}>Offer Validity (Minutes)</Text>
+            <TextInput
+              style={styles.modalInput}
+              keyboardType="numeric"
+              value={validMinutes}
+              onChangeText={setValidMinutes}
+              placeholder="e.g. 20"
+              placeholderTextColor={colors.textMuted}
+            />
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => setFlashModalOrder(null)}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.modalConfirmBtn}
+                onPress={handleConfirmFlashSale}
+              >
+                <Text style={styles.modalConfirmText}>Publish Flash Sale</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };

@@ -1,14 +1,25 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { View, Text, ScrollView, TouchableOpacity, Switch } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { ListOrdered, UtensilsCrossed, CheckCircle2, BarChart3 } from 'lucide-react-native';
+import {
+  ListOrdered,
+  UtensilsCrossed,
+  CheckCircle2,
+  BarChart3,
+  Zap,
+  ShieldAlert,
+} from 'lucide-react-native';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../config/firebaseConfig';
 import { colors } from '../../config/theme';
 import { DashboardNavCard } from '../../components/common/DashboardNavCard';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { listenCanteens, toggleCanteenStatus } from '../../services/firestoreService';
+import {
+  listenCanteens,
+  toggleCanteenStatus,
+  toggleRushModeOnlineOnly,
+} from '../../services/firestoreService';
 import type { Canteen, Order } from '../../models/types';
 import { styles } from '../../styles/operator/OperatorDashboardStyles';
 
@@ -54,14 +65,16 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
     };
   }, [assignedCanteenId, showToast]);
 
+  const actor = {
+    id: user?.user_id || 'op',
+    name: user?.name || 'Operator',
+    role: 'operator',
+  };
+
   const handleToggleOpen = async (val: boolean) => {
     if (!canteen) return;
     try {
-      await toggleCanteenStatus(canteen.canteen_id, val, {
-        id: user?.user_id || 'op',
-        name: user?.name || 'Operator',
-        role: 'operator',
-      });
+      await toggleCanteenStatus(canteen.canteen_id, val, actor);
       showToast(
         val ? 'Canteen is now OPEN for orders.' : 'Canteen is now CLOSED.',
         val ? 'success' : 'info',
@@ -71,6 +84,24 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
       showToast('Failed to update canteen status.', 'error');
     }
   };
+
+  const handleToggleRushMode = async (val: boolean) => {
+    if (!canteen) return;
+    try {
+      await toggleRushModeOnlineOnly(canteen.canteen_id, val, actor);
+      showToast(
+        val
+          ? 'Rush Mode ON — Only prepaid online orders allowed.'
+          : 'Rush Mode OFF — Both Online and Cash orders allowed.',
+        val ? 'info' : 'success',
+        'Rush Mode Updated'
+      );
+    } catch {
+      showToast('Failed to update Rush Mode.', 'error');
+    }
+  };
+
+  const isBusyShieldPaused = !canteen?.is_open && !!canteen?.auto_paused_until;
 
   const pendingCount = useMemo(
     () => orders.filter((o) => o.order_status === 'awaiting_acceptance').length,
@@ -85,7 +116,6 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
     [orders]
   );
 
-  // Unified overall revenue across Cash + Online & Instant + Preorders (excluding declined/cancelled/refunded)
   const validRevenueOrders = useMemo(
     () =>
       orders.filter(
@@ -121,6 +151,25 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
         contentContainerStyle={styles.content}
         showsVerticalScrollIndicator={false}
       >
+        {isBusyShieldPaused && (
+          <View style={styles.busyShieldBanner}>
+            <ShieldAlert size={20} color="#B91C1C" />
+            <View style={styles.busyShieldTextCol}>
+              <Text style={styles.busyShieldTitle}>Busy Shield Auto-Paused</Text>
+              <Text style={styles.busyShieldSub}>
+                New orders were paused after 2 missed SLAs to prevent counter overload.
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.resumeBtn}
+              onPress={() => handleToggleOpen(true)}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.resumeBtnText}>Resume</Text>
+            </TouchableOpacity>
+          </View>
+        )}
+
         <View style={styles.canteenStatusCard}>
           <View style={styles.toggleRow}>
             <View style={styles.toggleTextCol}>
@@ -138,9 +187,30 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
               thumbColor={canteen?.is_open ? colors.accentGreen : '#EF4444'}
             />
           </View>
+
+          <View style={styles.toggleDivider} />
+
+          <View style={styles.toggleRow}>
+            <View style={styles.toggleTextCol}>
+              <View style={styles.toggleTitleRow}>
+                <Zap size={14} color="#D97706" />
+                <Text style={styles.toggleTitle}>Prepaid-Only Rush Mode</Text>
+              </View>
+              <Text style={styles.toggleSubtitle}>
+                {canteen?.rush_mode_online_only
+                  ? 'Active — Cash disabled during break for faster handover'
+                  : 'Off — Accepting both Online and Cash at counter'}
+              </Text>
+            </View>
+            <Switch
+              value={canteen?.rush_mode_online_only ?? false}
+              onValueChange={handleToggleRushMode}
+              trackColor={{ false: '#E2E8F0', true: '#FDE68A' }}
+              thumbColor={canteen?.rush_mode_online_only ? '#D97706' : '#94A3B8'}
+            />
+          </View>
         </View>
 
-        {/* Clickable Live Metrics Grid */}
         <View style={styles.metricsGrid}>
           <TouchableOpacity
             style={[styles.metricCard, styles.metricQueue]}

@@ -1,8 +1,10 @@
 import React from 'react';
-import { View, Text, TouchableOpacity } from 'react-native';
-import { ShoppingBag, User as UserIcon, Heart, Utensils } from 'lucide-react-native';
+import { View, Text, TouchableOpacity, Image } from 'react-native';
+import { ShoppingBag, User as UserIcon, Heart } from 'lucide-react-native';
 import { colors } from '../../config/theme';
 import { styles } from '../../styles/comman/HeaderStyles';
+
+const appLogo = require('../../../assets/logo-icon.png');
 
 interface HeaderProps {
   title?: string;
@@ -30,7 +32,7 @@ export const Header: React.FC<HeaderProps> = ({
       <View style={styles.leftContainer}>
         <View style={styles.logoBadgeContainer}>
           <View style={styles.logoBox}>
-            <Utensils size={16} color="#FFFFFF" />
+            <Image source={appLogo} style={styles.logoImage} resizeMode="cover" />
           </View>
           <View style={styles.textContainer}>
             <View style={styles.brandingRow}>
@@ -50,13 +52,17 @@ export const Header: React.FC<HeaderProps> = ({
 
       <View style={styles.rightContainer}>
         {onPressFavourites && (
-          <TouchableOpacity 
-            style={styles.iconButton} 
+          <TouchableOpacity
+            style={styles.iconButton}
             onPress={onPressFavourites}
             activeOpacity={0.7}
             accessibilityLabel="Favourites"
           >
-            <Heart size={20} color={favouritesCount > 0 ? colors.accentOrange : colors.textPrimary} fill={favouritesCount > 0 ? colors.accentOrange : 'none'} />
+            <Heart
+              size={20}
+              color={favouritesCount > 0 ? colors.accentOrange : colors.textPrimary}
+              fill={favouritesCount > 0 ? colors.accentOrange : 'none'}
+            />
             {favouritesCount > 0 && (
               <View style={[styles.badge, styles.favBadge]}>
                 <Text style={styles.badgeText}>
@@ -68,8 +74,8 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {onPressCart && (
-          <TouchableOpacity 
-            style={styles.iconButton} 
+          <TouchableOpacity
+            style={styles.iconButton}
             onPress={onPressCart}
             activeOpacity={0.7}
             accessibilityLabel="Shopping Cart"
@@ -86,8 +92,8 @@ export const Header: React.FC<HeaderProps> = ({
         )}
 
         {onPressProfile && (
-          <TouchableOpacity 
-            style={[styles.iconButton, styles.profileButton]} 
+          <TouchableOpacity
+            style={[styles.iconButton, styles.profileButton]}
             onPress={onPressProfile}
             activeOpacity={0.7}
             accessibilityLabel="User Profile"

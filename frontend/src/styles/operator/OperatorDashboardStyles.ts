@@ -50,6 +50,43 @@ export const styles = StyleSheet.create({
   content: {
     padding: spacing.lg,
   },
+  busyShieldBanner: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    borderRadius: borderRadius.md,
+    padding: spacing.md,
+    marginBottom: spacing.md,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing.sm,
+  },
+  busyShieldTextCol: {
+    flex: 1,
+  },
+  busyShieldTitle: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: '#B91C1C',
+  },
+  busyShieldSub: {
+    fontSize: 11,
+    color: '#991B1B',
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  resumeBtn: {
+    backgroundColor: '#DC2626',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: borderRadius.sm,
+  },
+  resumeBtnText: {
+    color: '#FFFFFF',
+    fontSize: 11,
+    fontWeight: '800',
+  },
   canteenStatusCard: {
     backgroundColor: colors.surface,
     padding: spacing.md,
@@ -64,9 +101,19 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  toggleDivider: {
+    height: 1,
+    backgroundColor: colors.borderLight,
+    marginVertical: spacing.sm + 4,
+  },
   toggleTextCol: {
     flex: 1,
     marginRight: spacing.sm,
+  },
+  toggleTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   toggleTitle: {
     fontSize: typography.fontSizes.sm,

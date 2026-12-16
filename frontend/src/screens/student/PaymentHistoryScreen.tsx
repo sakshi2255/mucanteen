@@ -26,6 +26,23 @@ interface UnifiedPaymentItem {
   timestamp: string;
 }
 
+const toSafeIsoString = (val: unknown): string => {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') {
+    const parsed = new Date(val);
+    return isNaN(parsed.getTime()) ? new Date().toISOString() : val;
+  }
+  if (
+    typeof val === 'object' &&
+    val !== null &&
+    'toDate' in val &&
+    typeof (val as any).toDate === 'function'
+  ) {
+    return (val as any).toDate().toISOString();
+  }
+  return new Date().toISOString();
+};
+
 export const PaymentHistoryScreen = ({ navigation, route }: any) => {
   const { user, firebaseUser } = useAuth();
   const { showToast } = useToast();
@@ -56,6 +73,10 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
         ids.add(firebaseUser.uid);
       }
       const idList = Array.from(ids).filter(Boolean);
+      if (idList.length === 0) {
+        setOrders([]);
+        return;
+      }
       q =
         idList.length > 1
           ? query(collection(db, 'orders'), where('user_id', 'in', idList))
@@ -66,7 +87,29 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
       q,
       (snapshot) => {
         const list = snapshot.docs
-          .map((d) => d.data() as Order)
+          .map((d) => {
+            const raw = (d.data() || {}) as Partial<Order>;
+            const safeOrderId = raw.order_id || d.id;
+            const safeCreatedAt = toSafeIsoString(raw.created_at);
+            const safeCashAt = raw.cash_received_at
+              ? toSafeIsoString(raw.cash_received_at)
+              : undefined;
+
+            return {
+              ...raw,
+              order_id: safeOrderId,
+              token_display: raw.token_display || safeOrderId.slice(-6).toUpperCase(),
+              user_name_snapshot: raw.user_name_snapshot || 'Customer',
+              canteen_name_snapshot: raw.canteen_name_snapshot || 'MU Canteen',
+              order_type: raw.order_type === 'preorder' ? 'preorder' : 'instant',
+              order_status: raw.order_status || 'awaiting_acceptance',
+              payment_method: raw.payment_method === 'cash' ? 'cash' : 'online_demo',
+              payment_status: raw.payment_status || 'PAID_ONLINE_DEMO',
+              total: Number(raw.total) || 0,
+              created_at: safeCreatedAt,
+              cash_received_at: safeCashAt,
+            } as Order;
+          })
           .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
         setOrders(list);
       },
@@ -80,7 +123,8 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
   }, [user, firebaseUser?.uid, firebaseUser?.email, isCanteenScope, assignedCanteenId, showToast]);
 
   const paymentItems = useMemo<UnifiedPaymentItem[]>(() => {
-    return orders.map((order) => {
+    return orders.map((order, idx) => {
+      const safeId = order.order_id || `order_${idx}`;
       const isCancelledOrDeclined =
         order.order_status === 'declined' || order.order_status === 'cancelled';
 
@@ -105,17 +149,17 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
       }
 
       return {
-        id: order.order_id,
-        order_id: order.order_id,
-        token_display: order.token_display || order.order_id.slice(-6).toUpperCase(),
+        id: safeId,
+        order_id: safeId,
+        token_display: order.token_display || safeId.slice(-6).toUpperCase(),
         user_name: order.user_name_snapshot || 'Customer',
         canteen_name: order.canteen_name_snapshot || 'MU Canteen',
-        payment_mode: order.payment_method,
-        order_type: order.order_type,
+        payment_mode: order.payment_method === 'cash' ? 'cash' : 'online_demo',
+        order_type: order.order_type === 'preorder' ? 'preorder' : 'instant',
         price: Number(order.total) || 0,
         status,
         statusLabel,
-        timestamp: order.cash_received_at || order.created_at,
+        timestamp: order.cash_received_at || order.created_at || new Date().toISOString(),
       };
     });
   }, [orders]);
@@ -126,6 +170,7 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
       if (statusFilter !== 'all' && item.status !== statusFilter) return false;
       if (dateFilter.trim()) {
         const d = new Date(item.timestamp);
+        if (isNaN(d.getTime())) return false;
         if (d.toISOString().split('T')[0] !== dateFilter.trim()) return false;
         const hhmm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
         if (startTime.trim() && hhmm < startTime.trim()) return false;
@@ -206,7 +251,9 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
             style={[styles.filterChip, modeFilter === f.id && styles.filterChipActive]}
             onPress={() => setModeFilter(f.id as 'all' | 'online_demo' | 'cash')}
           >
-            <Text style={[styles.filterChipText, modeFilter === f.id && styles.filterChipTextActive]}>
+            <Text
+              style={[styles.filterChipText, modeFilter === f.id && styles.filterChipTextActive]}
+            >
               {f.label}
             </Text>
           </TouchableOpacity>
@@ -237,7 +284,9 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
             style={[styles.filterChip, statusFilter === s.id && styles.filterChipActive]}
             onPress={() => setStatusFilter(s.id)}
           >
-            <Text style={[styles.filterChipText, statusFilter === s.id && styles.filterChipTextActive]}>
+            <Text
+              style={[styles.filterChipText, statusFilter === s.id && styles.filterChipTextActive]}
+            >
               {s.label}
             </Text>
           </TouchableOpacity>
@@ -246,7 +295,7 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
 
       <FlatList
         data={filteredPayments}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item, idx) => item.id || `payment_${idx}`}
         contentContainerStyle={styles.listContent}
         ListEmptyComponent={
           <Text style={styles.emptyText}>No payments match your selected filters.</Text>
@@ -264,6 +313,10 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
               : item.status === 'refunded'
                 ? styles.statusTextRefunded
                 : styles.statusTextPaid;
+          const parsedDate = new Date(item.timestamp);
+          const dateLabel = isNaN(parsedDate.getTime())
+            ? 'Unknown time'
+            : parsedDate.toLocaleString();
 
           return (
             <View style={styles.paymentCard}>
@@ -276,12 +329,12 @@ export const PaymentHistoryScreen = ({ navigation, route }: any) => {
               </View>
               <View style={styles.detailsCol}>
                 <Text style={styles.orderId}>
-                  Token #{item.token_display} • {item.order_type.toUpperCase()}
+                  Token #{item.token_display} • {(item.order_type || 'instant').toUpperCase()}
                 </Text>
                 <Text style={styles.canteenName}>
                   {isCanteenScope ? item.user_name : item.canteen_name}
                 </Text>
-                <Text style={styles.dateText}>{new Date(item.timestamp).toLocaleString()}</Text>
+                <Text style={styles.dateText}>{dateLabel}</Text>
               </View>
               <View style={styles.priceCol}>
                 <Text style={styles.priceText}>₹{item.price}</Text>

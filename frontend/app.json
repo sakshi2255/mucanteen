@@ -4,8 +4,13 @@
     "slug": "mu-canteen",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/icon.png",
+    "icon": "./assets/logo-icon.png",
     "userInterfaceStyle": "light",
+    "splash": {
+      "image": "./assets/logo-banner.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#EAF9F9"
+    },
     "ios": {
       "supportsTablet": true
     },
@@ -13,11 +18,13 @@
       "package": "com.marwadiuniversity.mucanteen2",
       "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
-        "backgroundColor": "#079FA7",
-        "foregroundImage": "./assets/android-icon-foreground.png",
-        "backgroundImage": "./assets/android-icon-background.png",
-        "monochromeImage": "./assets/android-icon-monochrome.png"
+        "backgroundColor": "#086E75",
+        "foregroundImage": "./assets/logo-icon.png"
       },
+      "permissions": [
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.VIBRATE"
+      ],
       "predictiveBackGestureEnabled": false
     },
     "web": {
@@ -29,7 +36,14 @@
       }
     },
     "plugins": [
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/logo-icon.png",
+          "color": "#079FA7"
+        }
+      ]
     ],
     "owner": "sakshi2255"
   }

@@ -2,13 +2,14 @@ import { Alert, Linking, Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants, { ExecutionEnvironment } from 'expo-constants';
-import { doc, updateDoc } from 'firebase/firestore';
+import { doc, setDoc } from 'firebase/firestore';
 import { db } from '../config/firebaseConfig';
 import { createNotificationForUser, sendPushToUser } from './firestoreService';
 import type { AppNotification, NotificationSettings } from '../models/types';
 
 type NotificationType = AppNotification['type'];
 
+const ANDROID_CHANNEL_ID = 'mu-canteen-orders';
 const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
 Notifications.setNotificationHandler({
@@ -24,15 +25,18 @@ Notifications.setNotificationHandler({
 export async function configureAndroidChannel(): Promise<void> {
   if (Platform.OS !== 'android' || isExpoGo) return;
   try {
-    await Notifications.setNotificationChannelAsync('mu-canteen-orders', {
+    await Notifications.setNotificationChannelAsync(ANDROID_CHANNEL_ID, {
       name: 'Order Updates & Alerts',
       importance: Notifications.AndroidImportance.MAX,
       vibrationPattern: [0, 250, 250, 250],
       lightColor: '#079FA7',
       enableVibrate: true,
+      sound: 'default',
+      lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+      bypassDnd: true,
     });
-  } catch {
-    // Fallback safely if channel manager is unavailable
+  } catch (err) {
+    console.warn('Android channel setup notice:', err);
   }
 }
 
@@ -82,10 +86,14 @@ export async function registerAndSavePushToken(userId: string): Promise<string |
     const pushToken = tokenResponse.data;
 
     if (pushToken && userId) {
-      await updateDoc(doc(db, 'users', userId), {
-        expo_push_token: pushToken,
-        updated_at: new Date().toISOString(),
-      }).catch(() => {});
+      await setDoc(
+        doc(db, 'users', userId),
+        {
+          expo_push_token: pushToken,
+          updated_at: new Date().toISOString(),
+        },
+        { merge: true }
+      ).catch((err) => console.warn('Push token save notice:', err));
     }
 
     return pushToken;
@@ -103,17 +111,26 @@ export async function triggerLocalSystemNotification(
 ): Promise<string | null> {
   try {
     await configureAndroidChannel();
+    const trigger: Notifications.NotificationTriggerInput =
+      delaySeconds > 0
+        ? {
+            type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+            seconds: delaySeconds,
+            channelId: Platform.OS === 'android' ? ANDROID_CHANNEL_ID : undefined,
+          }
+        : Platform.OS === 'android'
+          ? { channelId: ANDROID_CHANNEL_ID }
+          : null;
+
     const id = await Notifications.scheduleNotificationAsync({
       content: {
         title,
         body,
         sound: 'default',
+        priority: Notifications.AndroidNotificationPriority.MAX,
         data,
       },
-      trigger:
-        delaySeconds > 0
-          ? { type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: delaySeconds }
-          : null,
+      trigger,
     });
     return id;
   } catch (err) {

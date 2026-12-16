@@ -67,6 +67,117 @@ export const styles = StyleSheet.create({
   filterChipTextActive: {
     color: '#FFFFFF',
   },
+  flashSection: {
+    marginTop: spacing.md,
+  },
+  flashSectionHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+  },
+  flashTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  flashSectionTitle: {
+    fontSize: 14,
+    fontWeight: typography.fontWeights.heavy,
+    color: '#6D28D9',
+    letterSpacing: 0.8,
+  },
+  flashLiveBadge: {
+    backgroundColor: '#EDE9FE',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: borderRadius.full,
+  },
+  flashLiveBadgeText: {
+    fontSize: 11,
+    fontWeight: typography.fontWeights.heavy,
+    color: '#5B21B6',
+  },
+  flashScrollContent: {
+    paddingHorizontal: spacing.lg,
+    gap: spacing.md,
+  },
+  flashCard: {
+    width: 240,
+    backgroundColor: '#FFFFFF',
+    borderRadius: borderRadius.lg,
+    padding: spacing.md,
+    borderWidth: 1.5,
+    borderColor: '#DDD6FE',
+    ...shadows.sm,
+  },
+  flashCardTopRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 6,
+  },
+  flashTag: {
+    backgroundColor: '#7C3AED',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: borderRadius.sm,
+  },
+  flashTagText: {
+    fontSize: 10,
+    fontWeight: typography.fontWeights.heavy,
+    color: '#FFFFFF',
+  },
+  flashExpiryText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: '#D97706',
+  },
+  flashCanteenName: {
+    fontSize: 14,
+    fontWeight: typography.fontWeights.heavy,
+    color: colors.textPrimary,
+    marginBottom: 4,
+  },
+  flashItemsText: {
+    fontSize: 12,
+    color: colors.textSecondary,
+    lineHeight: 17,
+    marginBottom: spacing.sm,
+  },
+  flashBottomRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 'auto',
+  },
+  flashPriceRow: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 6,
+  },
+  flashDiscountPrice: {
+    fontSize: 18,
+    fontWeight: typography.fontWeights.heavy,
+    color: '#5B21B6',
+  },
+  flashOriginalPrice: {
+    fontSize: 12,
+    color: colors.textMuted,
+    textDecorationLine: 'line-through',
+  },
+  flashClaimBtn: {
+    backgroundColor: '#7C3AED',
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: borderRadius.md,
+  },
+  flashClaimBtnText: {
+    color: '#FFFFFF',
+    fontSize: 12,
+    fontWeight: typography.fontWeights.heavy,
+  },
   sectionHeader: {
     flexDirection: 'row',
     justifyContent: 'space-between',

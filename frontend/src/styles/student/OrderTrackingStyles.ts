@@ -24,6 +24,9 @@ export const styles = StyleSheet.create({
     fontWeight: typography.fontWeights.heavy,
     color: colors.textPrimary,
   },
+  headerSpacer: {
+    width: 26,
+  },
   container: {
     flex: 1,
     backgroundColor: '#F8FAFC',
@@ -83,28 +86,64 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     gap: spacing.md,
   },
+  flexCol: {
+    flex: 1,
+  },
   paymentTitle: {
     fontSize: 15,
     fontWeight: typography.fontWeights.bold,
+  },
+  paymentTitleGreen: {
+    color: colors.accentGreen,
+  },
+  paymentTitleAmber: {
+    color: '#D97706',
+  },
+  paymentTitlePurple: {
+    color: '#6D28D9',
   },
   paymentDesc: {
     fontSize: 13,
     color: colors.textSecondary,
     marginTop: 4,
   },
-  timerBanner: {
+  slaNoticeCard: {
     flexDirection: 'row',
     alignItems: 'center',
+    backgroundColor: '#EFF6FF',
+    padding: spacing.md,
+    borderRadius: borderRadius.lg,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    gap: spacing.sm + 2,
+  },
+  slaNoticeTitle: {
+    fontSize: 14,
+    fontWeight: typography.fontWeights.heavy,
+    color: '#1D4ED8',
+  },
+  slaNoticeSub: {
+    fontSize: 12,
+    color: '#1E40AF',
+    marginTop: 2,
+    lineHeight: 17,
+  },
+  timerBanner: {
     backgroundColor: '#FEF3C7',
     padding: spacing.lg,
     borderRadius: borderRadius.lg,
     borderWidth: 1,
     borderColor: '#FDE68A',
-    gap: spacing.md,
+    gap: spacing.sm,
   },
   timerExpiredBanner: {
     backgroundColor: '#FEE2E2',
     borderColor: '#FCA5A5',
+  },
+  timerTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
   },
   timerTitle: {
     fontSize: 16,
@@ -119,6 +158,31 @@ export const styles = StyleSheet.create({
     color: '#78350F',
     marginTop: 4,
     lineHeight: 18,
+  },
+  lateFeePayBtn: {
+    backgroundColor: '#EA580C',
+    paddingVertical: 10,
+    borderRadius: borderRadius.md,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  lateFeePayBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: typography.fontWeights.heavy,
+  },
+  lateFeePaidPill: {
+    backgroundColor: '#D1FAE5',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: borderRadius.md,
+    alignItems: 'center',
+    marginTop: 4,
+  },
+  lateFeePaidText: {
+    color: '#065F46',
+    fontSize: 12,
+    fontWeight: typography.fontWeights.heavy,
   },
   canteenCard: {
     flexDirection: 'row',
@@ -136,6 +200,10 @@ export const styles = StyleSheet.create({
     backgroundColor: colors.primaryLight,
     justifyContent: 'center',
     alignItems: 'center',
+  },
+  canteenDetailsCol: {
+    marginLeft: 16,
+    flex: 1,
   },
   canteenName: {
     fontSize: 16,
@@ -175,12 +243,14 @@ export const styles = StyleSheet.create({
     borderRadius: borderRadius.md,
   },
   declinedText: {
-    fontSize: 15,
+    flex: 1,
+    fontSize: 14,
     color: colors.accentRed,
     fontWeight: '600',
   },
   cancelledText: {
-    fontSize: 15,
+    flex: 1,
+    fontSize: 14,
     color: colors.textMuted,
     fontWeight: '600',
   },

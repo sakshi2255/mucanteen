@@ -89,6 +89,14 @@ export const CartScreen: React.FC<CartScreenProps> = ({ navigation }) => {
   }, []);
 
   const activeCanteen = canteens.find((c) => c.canteen_id === activeCanteenId) || canteens[0];
+  const isRushModeOnlineOnly = !!activeCanteen?.rush_mode_online_only;
+
+  // Automatically switch to Online Payment if canteen enables Rush Mode
+  useEffect(() => {
+    if (isRushModeOnlineOnly && paymentMethod === 'cash') {
+      setPaymentMethod('online_demo');
+    }
+  }, [isRushModeOnlineOnly, paymentMethod, setPaymentMethod]);
 
   const handleClearCart = () => {
     clearCart();
@@ -103,6 +111,11 @@ export const CartScreen: React.FC<CartScreenProps> = ({ navigation }) => {
     }
     if (!activeCanteen.is_open) {
       showToast(`${activeCanteen.name} is currently closed.`, 'error', 'Canteen Closed');
+      return;
+    }
+    if (isRushModeOnlineOnly && paymentMethod === 'cash') {
+      setPaymentMethod('online_demo');
+      showToast('Rush Mode is active — only Online Payment is accepted.', 'info', 'Rush Mode');
       return;
     }
     if (orderType === 'preorder' && !policyAccepted) {
@@ -155,7 +168,7 @@ export const CartScreen: React.FC<CartScreenProps> = ({ navigation }) => {
         order_type: orderType,
         pickup_time: effectivePickupTime,
         scheduled_release_at: scheduledReleaseAt,
-        payment_method: paymentMethod,
+        payment_method: isRushModeOnlineOnly ? 'online_demo' : paymentMethod,
         policy_version: '1.0.0',
         policy_accepted: orderType === 'preorder',
       });
@@ -358,6 +371,16 @@ export const CartScreen: React.FC<CartScreenProps> = ({ navigation }) => {
 
           <View style={styles.sectionCard}>
             <Text style={styles.sectionHeading}>Payment Method</Text>
+
+            {isRushModeOnlineOnly && (
+              <View style={styles.sameDayNotice}>
+                <Zap size={14} color={colors.primaryDark} />
+                <Text style={styles.sameDayText}>
+                  Rush Mode Active: Online Payment Only for faster counter handover
+                </Text>
+              </View>
+            )}
+
             <TouchableOpacity
               style={[
                 styles.paymentCard,
@@ -384,8 +407,19 @@ export const CartScreen: React.FC<CartScreenProps> = ({ navigation }) => {
             </TouchableOpacity>
 
             <TouchableOpacity
-              style={[styles.paymentCard, paymentMethod === 'cash' && styles.activePaymentCard]}
-              onPress={() => setPaymentMethod('cash')}
+              style={[
+                styles.paymentCard,
+                paymentMethod === 'cash' && styles.activePaymentCard,
+                isRushModeOnlineOnly && styles.disabledBtn,
+              ]}
+              onPress={() => {
+                if (isRushModeOnlineOnly) {
+                  showToast('Cash is temporarily disabled during Rush Mode.', 'info', 'Rush Mode');
+                  return;
+                }
+                setPaymentMethod('cash');
+              }}
+              disabled={isRushModeOnlineOnly}
             >
               <Banknote
                 size={22}
@@ -400,9 +434,15 @@ export const CartScreen: React.FC<CartScreenProps> = ({ navigation }) => {
                 >
                   Pay with Cash
                 </Text>
-                <Text style={styles.paymentSub}>Pay at the canteen counter</Text>
+                <Text style={styles.paymentSub}>
+                  {isRushModeOnlineOnly
+                    ? 'Temporarily disabled during Rush Mode'
+                    : 'Pay at the canteen counter'}
+                </Text>
               </View>
-              {paymentMethod === 'cash' && <Check size={20} color={colors.primary} />}
+              {paymentMethod === 'cash' && !isRushModeOnlineOnly && (
+                <Check size={20} color={colors.primary} />
+              )}
             </TouchableOpacity>
           </View>
 
