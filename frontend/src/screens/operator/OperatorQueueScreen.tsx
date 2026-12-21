@@ -39,6 +39,22 @@ const formatSeconds = (totalSeconds: number): string => {
   return `${mins}:${String(secs).padStart(2, '0')}`;
 };
 
+const getScheduledPickupMs = (order: Order): number | null => {
+  if (order.order_type !== 'preorder' || !order.pickup_time) return null;
+  const match = order.pickup_time.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const meridiem = match[3]?.toUpperCase();
+  if (meridiem === 'PM' && hours < 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+
+  const target = new Date();
+  target.setHours(hours, minutes, 0, 0);
+  return target.getTime();
+};
+
 export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ navigation, route }) => {
   const { user } = useAuth();
   const { showToast } = useToast();
@@ -126,6 +142,12 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
       .sort((a, b) => b.qty - a.qty);
   }, [orders]);
 
+  // Read-only Upcoming Scheduled Preorders (inventory awareness only — cannot start cooking early)
+  const upcomingScheduled = useMemo(
+    () => orders.filter((o) => o.order_status === 'scheduled'),
+    [orders]
+  );
+
   const handleAcceptOrder = async (order: Order) => {
     try {
       await updateOrderStatusInFirestore(order.order_id, 'preparing', actor);
@@ -197,7 +219,12 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
   };
 
   const handleMarkCollected = async (order: Order) => {
-    const { lateFee } = calculateProgressiveLateFee(order.collection_deadline, nowMs);
+    const scheduledPickupMs = getScheduledPickupMs(order);
+    const isBeforePickup = scheduledPickupMs !== null && nowMs < scheduledPickupMs;
+    const { lateFee } = isBeforePickup
+      ? { lateFee: 0 }
+      : calculateProgressiveLateFee(order.collection_deadline, nowMs);
+
     if (lateFee > 0 && !order.late_fee_paid) {
       Alert.alert(
         'Late Fee Pending',
@@ -345,6 +372,28 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
         </View>
       )}
 
+      {/* Read-Only Upcoming Scheduled Preorders Strip */}
+      {activeTab === 'active' && upcomingScheduled.length > 0 && (
+        <View style={styles.batchBar}>
+          <View style={styles.batchHeaderRow}>
+            <View style={styles.batchTitleRow}>
+              <Clock size={14} color={colors.primaryDark} />
+              <Text style={styles.batchTitle}>UPCOMING SCHEDULED (AUTO-RELEASES LATER)</Text>
+            </View>
+            <Text style={styles.batchCountText}>{upcomingScheduled.length} orders</Text>
+          </View>
+          <View style={styles.batchChipsRow}>
+            {upcomingScheduled.map((ord) => (
+              <View key={ord.order_id} style={styles.batchChip}>
+                <Text style={styles.batchChipText}>
+                  #{ord.token_display} • {ord.pickup_time} ({(ord.items_snapshot || []).length} items)
+                </Text>
+              </View>
+            ))}
+          </View>
+        </View>
+      )}
+
       <View style={styles.container}>
         {filteredOrders.length === 0 ? (
           <View style={styles.emptyContainer}>
@@ -367,9 +416,15 @@ export const OperatorQueueScreen: React.FC<OperatorQueueScreenProps> = ({ naviga
                   : null;
               const isSlaUrgent = slaRemainingSec !== null && slaRemainingSec <= 60;
 
-              // Progressive ₹5/15m Late Fee Check
+              // Progressive ₹5/15m Late Fee Check (suppressed if ready before scheduled pickup_time)
+              const scheduledPickupMs = getScheduledPickupMs(item);
+              const isReadyBeforePickup =
+                item.order_status === 'ready_for_pickup' &&
+                scheduledPickupMs !== null &&
+                nowMs < scheduledPickupMs;
+
               const { lateFee, overdueMinutes } =
-                item.order_status === 'ready_for_pickup'
+                item.order_status === 'ready_for_pickup' && !isReadyBeforePickup
                   ? calculateProgressiveLateFee(item.collection_deadline, nowMs)
                   : { lateFee: 0, overdueMinutes: 0 };
 

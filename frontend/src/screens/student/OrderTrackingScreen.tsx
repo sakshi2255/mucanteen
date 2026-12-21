@@ -28,6 +28,7 @@ import {
 } from '../../services/firestoreService';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { RazorpayCheckoutModal } from '../../components/common/RazorpayCheckoutModal';
 import { styles } from '../../styles/student/OrderTrackingStyles';
 import type { Order, OrderStatus } from '../../models/types';
 
@@ -41,6 +42,22 @@ const formatCountdown = (diffMs: number): string => {
   const mins = Math.floor(totalSecs / 60);
   const secs = totalSecs % 60;
   return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+};
+
+const getScheduledPickupMs = (order: Order): number | null => {
+  if (order.order_type !== 'preorder' || !order.pickup_time) return null;
+  const match = order.pickup_time.match(/(\d{1,2}):(\d{2})\s*(AM|PM)?/i);
+  if (!match) return null;
+  let hours = parseInt(match[1], 10);
+  const minutes = parseInt(match[2], 10);
+  const meridiem = match[3]?.toUpperCase();
+  if (meridiem === 'PM' && hours < 12) hours += 12;
+  if (meridiem === 'AM' && hours === 12) hours = 0;
+  if (hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
+
+  const target = new Date();
+  target.setHours(hours, minutes, 0, 0);
+  return target.getTime();
 };
 
 export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route, navigation }) => {
@@ -81,6 +98,7 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
 
   const [order, setOrder] = useState<Order>(initialOrder);
   const [nowMs, setNowMs] = useState<number>(Date.now());
+  const [pendingLateFee, setPendingLateFee] = useState<number | null>(null);
 
   useEffect(() => {
     const unsub = onSnapshot(
@@ -103,7 +121,7 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
   }, []);
 
   const handleCancelOrder = async () => {
-    if (order.order_status !== 'awaiting_acceptance') {
+    if (!['awaiting_acceptance', 'scheduled'].includes(order.order_status)) {
       Alert.alert('Cannot Cancel', 'The canteen has already started preparing your food.');
       return;
     }
@@ -129,29 +147,31 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
     ]);
   };
 
-  const handlePayLateFeeOnline = async (feeAmount: number) => {
+  const handlePayLateFeeOnline = (feeAmount: number) => {
     Alert.alert(
       'Pay Late Pickup Fee',
-      `Pay ₹${feeAmount} late fee online now so you can collect your order immediately at the counter?`,
+      `Pay ₹${feeAmount} late fee via Razorpay now so you can collect your order immediately at the counter?`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
           text: `Pay ₹${feeAmount} Online`,
-          onPress: async () => {
-            try {
-              const paid = await markLateFeePaidInFirestore(order.order_id, 'online_demo', {
-                id: user?.user_id || 'student',
-                name: user?.name || 'Student',
-                role: user?.role_id || 'student',
-              });
-              showToast(`Late fee ₹${paid} paid online.`, 'success');
-            } catch (e: any) {
-              Alert.alert('Payment Error', e.message || 'Could not process late fee.');
-            }
-          },
+          onPress: () => setPendingLateFee(feeAmount),
         },
       ]
     );
+  };
+
+  const finalizeLateFeePayment = async (paymentId: string) => {
+    try {
+      const paid = await markLateFeePaidInFirestore(order.order_id, 'online_demo', {
+        id: user?.user_id || 'student',
+        name: user?.name || 'Student',
+        role: user?.role_id || 'student',
+      });
+      showToast(`Late fee ₹${paid} paid (${paymentId}).`, 'success', 'Late Fee Paid');
+    } catch (e: any) {
+      Alert.alert('Payment Error', e.message || 'Could not record late fee.');
+    }
   };
 
   const steps: Array<{ status: OrderStatus; label: string; desc: string }> = [
@@ -185,15 +205,31 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
       ? new Date(order.acceptance_deadline).getTime() - nowMs
       : null;
 
-  // 12-Minute Pickup Countdown & Progressive ₹5/15m Late Fee
+  // Pickup-Time-Anchored Timer: no timer or late fee before scheduled pickup time
+  const scheduledPickupMs = getScheduledPickupMs(order);
+  const isReadyBeforePickupTime =
+    order.order_status === 'ready_for_pickup' &&
+    scheduledPickupMs !== null &&
+    nowMs < scheduledPickupMs;
+
+  const effectiveDeadlineIso =
+    order.order_status === 'ready_for_pickup' && scheduledPickupMs !== null
+      ? new Date(
+          Math.max(
+            scheduledPickupMs + 12 * 60 * 1000,
+            order.collection_deadline ? new Date(order.collection_deadline).getTime() : 0
+          )
+        ).toISOString()
+      : order.collection_deadline;
+
   const pickupDiffMs =
-    order.order_status === 'ready_for_pickup' && order.collection_deadline
-      ? new Date(order.collection_deadline).getTime() - nowMs
+    order.order_status === 'ready_for_pickup' && !isReadyBeforePickupTime && effectiveDeadlineIso
+      ? new Date(effectiveDeadlineIso).getTime() - nowMs
       : null;
   const isOverdue = pickupDiffMs !== null && pickupDiffMs <= 0;
   const { lateFee, overdueMinutes } =
-    order.order_status === 'ready_for_pickup'
-      ? calculateProgressiveLateFee(order.collection_deadline, nowMs)
+    order.order_status === 'ready_for_pickup' && !isReadyBeforePickupTime
+      ? calculateProgressiveLateFee(effectiveDeadlineIso, nowMs)
       : { lateFee: 0, overdueMinutes: 0 };
 
   return (
@@ -276,6 +312,21 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
           )}
         </View>
 
+        {/* Scheduled Preorder Notice */}
+        {order.order_status === 'scheduled' && (
+          <View style={styles.slaNoticeCard}>
+            <Clock size={20} color="#1D4ED8" />
+            <View style={styles.flexCol}>
+              <Text style={styles.slaNoticeTitle}>
+                Scheduled for {order.pickup_time}
+              </Text>
+              <Text style={styles.slaNoticeSub}>
+                Your order will automatically enter the kitchen queue 20 mins before pickup (35 mins during peak hours).
+              </Text>
+            </View>
+          </View>
+        )}
+
         {/* 3-Minute Acceptance SLA Notice */}
         {slaDiffMs !== null && slaDiffMs > 0 && (
           <View style={styles.slaNoticeCard}>
@@ -291,8 +342,23 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
           </View>
         )}
 
+        {/* Ready Early Notice: No timer or late fee before scheduled pickup time */}
+        {isReadyBeforePickupTime && (
+          <View style={styles.slaNoticeCard}>
+            <CheckCircle size={20} color="#1D4ED8" />
+            <View style={styles.flexCol}>
+              <Text style={styles.slaNoticeTitle}>
+                Ready Early! Pickup at {order.pickup_time}
+              </Text>
+              <Text style={styles.slaNoticeSub}>
+                Your meal is ready at the counter. No timer or late fee applies until after {order.pickup_time}.
+              </Text>
+            </View>
+          </View>
+        )}
+
         {/* 12-Minute Pickup Countdown + Progressive ₹5/15m Late Fee */}
-        {order.order_status === 'ready_for_pickup' && pickupDiffMs !== null && (
+        {order.order_status === 'ready_for_pickup' && !isReadyBeforePickupTime && pickupDiffMs !== null && (
           <View style={[styles.timerBanner, isOverdue && styles.timerExpiredBanner]}>
             <View style={styles.timerTopRow}>
               <Timer size={22} color={isOverdue ? colors.accentRed : '#B45309'} />
@@ -426,7 +492,7 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
           </View>
         </View>
 
-        {order.order_status === 'awaiting_acceptance' && (
+        {['awaiting_acceptance', 'scheduled'].includes(order.order_status) && (
           <TouchableOpacity
             style={styles.cancelBtn}
             onPress={handleCancelOrder}
@@ -445,6 +511,27 @@ export const OrderTrackingScreen: React.FC<OrderTrackingScreenProps> = ({ route,
           </View>
         )}
       </ScrollView>
+
+      <RazorpayCheckoutModal
+        visible={pendingLateFee !== null}
+        amountInRupees={pendingLateFee || 5}
+        description={`Late Pickup Fee for Order #${tokenDisplay}`}
+        prefillName={user?.name || ''}
+        prefillEmail={user?.email || ''}
+        prefillContact={user?.phone || ''}
+        onSuccess={(paymentId) => {
+          setPendingLateFee(null);
+          finalizeLateFeePayment(paymentId);
+        }}
+        onCancel={() => {
+          setPendingLateFee(null);
+          showToast('Late fee payment cancelled.', 'info');
+        }}
+        onError={(message) => {
+          setPendingLateFee(null);
+          showToast(message, 'error', 'Payment Failed');
+        }}
+      />
     </SafeAreaView>
   );
 };

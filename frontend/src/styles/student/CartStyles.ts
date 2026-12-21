@@ -19,11 +19,11 @@ export const styles = StyleSheet.create({
   emptySubtitle: { fontSize: 14, color: colors.textSecondary, textAlign: 'center', marginTop: 8, marginBottom: spacing.xl, lineHeight: 20 },
   browseButton: { backgroundColor: colors.primary, paddingHorizontal: 24, paddingVertical: 14, borderRadius: borderRadius.lg },
   browseButtonText: { color: '#FFFFFF', fontWeight: typography.fontWeights.heavy, fontSize: 16 },
-  
+
   canteenBanner: { backgroundColor: '#FFFFFF', padding: spacing.lg, borderRadius: borderRadius.lg, ...shadows.sm },
   canteenBannerTitle: { fontSize: 18, fontWeight: typography.fontWeights.heavy, color: colors.primaryDark },
   canteenBannerSubtitle: { fontSize: 13, color: colors.textSecondary, marginTop: 4, fontWeight: '500' },
-  
+
   itemsCard: { backgroundColor: '#FFFFFF', borderRadius: borderRadius.lg, paddingVertical: spacing.sm, ...shadows.sm },
   cartItemRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: '#F1F5F9' },
   itemInfo: { flexDirection: 'row', alignItems: 'flex-start', flex: 1 },
@@ -35,7 +35,7 @@ export const styles = StyleSheet.create({
   stepBtn: { padding: 8 },
   stepQty: { paddingHorizontal: 10, fontSize: 14, fontWeight: typography.fontWeights.heavy, color: colors.primaryDark },
   itemSubtotal: { fontSize: 15, fontWeight: typography.fontWeights.heavy, color: colors.textPrimary, marginTop: 8 },
-  
+
   sectionCard: { backgroundColor: '#FFFFFF', padding: spacing.lg, borderRadius: borderRadius.lg, ...shadows.sm },
   sectionHeading: { fontSize: 15, fontWeight: typography.fontWeights.heavy, color: colors.textPrimary, marginBottom: spacing.md, letterSpacing: 0.5 },
   typeToggleRow: { flexDirection: 'row', gap: spacing.md },
@@ -43,22 +43,44 @@ export const styles = StyleSheet.create({
   activeTypeButton: { backgroundColor: colors.primaryDark, borderColor: colors.primaryDark },
   typeButtonText: { fontSize: 14, fontWeight: '700', color: colors.textSecondary },
   activeTypeButtonText: { color: '#FFFFFF' },
-  
+
   slotsContainer: { marginTop: spacing.md, borderTopWidth: 1, borderTopColor: colors.borderLight, paddingTop: spacing.md },
   sameDayNotice: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.primaryLight, padding: 10, borderRadius: borderRadius.md, marginBottom: spacing.md, gap: 8 },
-  sameDayText: { fontSize: 13, fontWeight: typography.fontWeights.bold, color: colors.primaryDark },
+  sameDayText: { fontSize: 13, fontWeight: typography.fontWeights.bold, color: colors.primaryDark, flex: 1 },
   slotHeading: { fontSize: 13, fontWeight: '700', color: colors.textSecondary, marginBottom: spacing.sm },
   slotItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 12, paddingHorizontal: spacing.md, borderRadius: borderRadius.md, marginBottom: 8, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: 'transparent' },
   activeSlotItem: { backgroundColor: '#F0FDFA', borderColor: colors.primary },
   slotText: { fontSize: 14, color: colors.textPrimary, fontWeight: '600' },
   activeSlotText: { color: colors.primaryDark, fontWeight: '800' },
-  
+  timePickerBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: colors.primary,
+    borderRadius: borderRadius.md,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+    backgroundColor: '#F0FDFA',
+    marginTop: 6,
+  },
+  timePickerBtnText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.primaryDark,
+  },
+  timePickerActionText: {
+    fontSize: 12,
+    fontWeight: '800',
+    color: colors.primary,
+  },
+
   paymentCard: { flexDirection: 'row', alignItems: 'center', padding: spacing.md, borderRadius: borderRadius.md, borderWidth: 1, borderColor: colors.borderLight, marginBottom: spacing.sm, backgroundColor: '#F8FAFC' },
   activePaymentCard: { backgroundColor: '#F0FDFA', borderColor: colors.primary },
   paymentTitle: { fontSize: 15, fontWeight: typography.fontWeights.bold, color: colors.textPrimary },
   activePaymentTitle: { color: colors.primaryDark },
   paymentSub: { fontSize: 12, color: colors.textSecondary, marginTop: 2 },
-  
+
   billCard: { backgroundColor: '#FFFFFF', padding: spacing.lg, borderRadius: borderRadius.lg, ...shadows.sm },
   billRow: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 10 },
   billLabel: { fontSize: 14, color: colors.textSecondary, fontWeight: '500' },
@@ -93,6 +115,7 @@ export const styles = StyleSheet.create({
   customTimeHint: {
     fontSize: 11,
     color: colors.textMuted,
-    marginTop: 4,
+    marginTop: 6,
+    lineHeight: 16,
   },
 });

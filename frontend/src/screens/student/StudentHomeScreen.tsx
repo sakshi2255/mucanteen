@@ -15,6 +15,7 @@ import { Header } from '../../components/common/Header';
 import { PromotionalBanner } from '../../components/common/PromotionalBanner';
 import { CanteenCard } from '../../components/common/CanteenCard';
 import { LiveOrderBanner } from '../../components/common/LiveOrderBanner';
+import { RazorpayCheckoutModal } from '../../components/common/RazorpayCheckoutModal';
 import { useAuth } from '../../context/AuthContext';
 import { useCart } from '../../context/CartContext';
 import { useToast } from '../../context/ToastContext';
@@ -40,6 +41,7 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
   const [canteens, setCanteens] = useState<Canteen[]>([]);
   const [promotions, setPromotions] = useState<Promotion[]>([]);
   const [flashSales, setFlashSales] = useState<FlashSaleItem[]>([]);
+  const [pendingFlashSale, setPendingFlashSale] = useState<FlashSaleItem | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedBuilding, setSelectedBuilding] = useState<string>('all');
   const [favouriteIds, setFavouriteIds] = useState<string[]>(user?.favourite_canteen_ids || []);
@@ -83,21 +85,24 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
         { text: 'Cancel', style: 'cancel' },
         {
           text: `Pay ₹${sale.discounted_price} & Claim`,
-          onPress: async () => {
-            try {
-              await claimFlashSaleItem(sale.flash_sale_id, user);
-              showToast(
-                `Flash Sale claimed! Show token #${sale.original_token_display} at ${sale.canteen_name_snapshot}.`,
-                'success',
-                'Flash Sale Claimed'
-              );
-            } catch (err: any) {
-              showToast(err.message || 'Could not claim Flash Sale.', 'error');
-            }
-          },
+          onPress: () => setPendingFlashSale(sale),
         },
       ]
     );
+  };
+
+  const finalizeFlashSaleClaim = async (sale: FlashSaleItem, paymentId: string) => {
+    if (!user) return;
+    try {
+      await claimFlashSaleItem(sale.flash_sale_id, user);
+      showToast(
+        `Paid (${paymentId}). Show token #${sale.original_token_display} at ${sale.canteen_name_snapshot}.`,
+        'success',
+        'Flash Sale Claimed'
+      );
+    } catch (err: any) {
+      showToast(err.message || 'Could not claim Flash Sale.', 'error');
+    }
   };
 
   const filteredCanteens = useMemo(() => {
@@ -325,6 +330,30 @@ export const StudentHomeScreen: React.FC<StudentHomeScreenProps> = ({ navigation
 
         <LiveOrderBanner />
       </View>
+
+      <RazorpayCheckoutModal
+        visible={pendingFlashSale !== null}
+        amountInRupees={pendingFlashSale?.discounted_price || 10}
+        description={`Flash Sale at ${pendingFlashSale?.canteen_name_snapshot || 'MU Canteen'}`}
+        prefillName={user?.name || ''}
+        prefillEmail={user?.email || ''}
+        prefillContact={user?.phone || ''}
+        onSuccess={(paymentId) => {
+          const sale = pendingFlashSale;
+          setPendingFlashSale(null);
+          if (sale) {
+            finalizeFlashSaleClaim(sale, paymentId);
+          }
+        }}
+        onCancel={() => {
+          setPendingFlashSale(null);
+          showToast('Flash Sale payment cancelled.', 'info');
+        }}
+        onError={(message) => {
+          setPendingFlashSale(null);
+          showToast(message, 'error', 'Payment Failed');
+        }}
+      />
     </SafeAreaView>
   );
 };

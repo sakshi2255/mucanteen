@@ -26,6 +26,11 @@ export type CanteenType =
 
 export type AcceptanceMode = 'manual' | 'automatic';
 
+export interface PeakHourWindow {
+  start: string; // 24-hour HH:MM e.g. "10:15"
+  end: string;   // 24-hour HH:MM e.g. "11:00"
+}
+
 export interface Canteen {
   canteen_id: string;
   name: string;
@@ -45,6 +50,7 @@ export interface Canteen {
   rush_mode_online_only?: boolean;
   consecutive_missed_orders?: number;
   auto_paused_until?: string | null;
+  peak_hours?: PeakHourWindow[];
   created_at: string;
   updated_at: string;
 }

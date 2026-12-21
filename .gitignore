@@ -2,9 +2,10 @@
 node_modules/
 */node_modules/
 
-# Expo & Metro
+# Expo, Metro & EAS
 .expo/
 Frontend/.expo/
+.eas/
 dist/
 Frontend/dist/
 web-build/
@@ -18,27 +19,43 @@ web-build/
 *.mobileprovision
 .metro-health-check*
 
+# Mobile Build Artifacts
+*.apk
+*.aab
+*.ipa
+
 # Debug & logs
 npm-debug.*
 yarn-debug.*
 yarn-error.*
+firebase-debug.log*
+firestore-debug.log*
+ui-debug.log*
 
 # OS & Temp
 .DS_Store
 Thumbs.db
 *.pem
 
-# TypeScript
+# IDE & Editor
+.vscode/
+.idea/
+
+# TypeScript & Coverage
 *.tsbuildinfo
+coverage/
 
 # Local envs & credentials
 .env
-.env*.local
+.env.*
 !.env.example
+*firebase-adminsdk*.json
+serviceAccountKey.json
 
 # Android & iOS generated outputs
 Frontend/android/
 Frontend/ios/
 
-# Firebase / Functions build
+# Firebase / Functions build & cache
+.firebase/
 backend/functions/lib/

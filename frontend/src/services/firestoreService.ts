@@ -18,6 +18,7 @@ import { getISTDateString, calculateNextTokenWithPrefix, type OrderCounter } fro
 import { INITIAL_CANTEENS, INITIAL_CATEGORIES, INITIAL_MENU_ITEMS, INITIAL_PROMOTIONS } from './seedData';
 import type {
   Canteen,
+  PeakHourWindow,
   MenuCategory,
   MenuItem,
   Order,
@@ -41,6 +42,8 @@ export const MAX_GRACE_WINDOW_MINUTES = 45; // Up to 3 intervals (₹5, ₹10, �
 export const ACCEPTANCE_SLA_MINUTES = 3;
 export const BUSY_SHIELD_MISSED_LIMIT = 2;
 export const BUSY_SHIELD_PAUSE_MINUTES = 15;
+export const PEAK_HOUR_RELEASE_LEAD_MINUTES = 35;
+export const NORMAL_RELEASE_LEAD_MINUTES = 20;
 
 let localOrders: Order[] = [];
 let localCanteens: Canteen[] = [...INITIAL_CANTEENS];
@@ -50,6 +53,23 @@ let localCategories: MenuCategory[] = [...INITIAL_CATEGORIES];
 let localPaymentHistory: PaymentHistory[] = [];
 let localRevenue: Revenue[] = [];
 let localNotifications: AppNotification[] = [];
+
+/**
+ * Checks whether a given Date falls inside any of the canteen's configured peak hour windows.
+ */
+export function isTimeInPeakHours(date: Date, peakHours?: PeakHourWindow[]): boolean {
+  if (!peakHours || peakHours.length === 0) return false;
+  const totalMins = date.getHours() * 60 + date.getMinutes();
+
+  return peakHours.some((win) => {
+    const [sh, sm] = (win.start || '').split(':').map(Number);
+    const [eh, em] = (win.end || '').split(':').map(Number);
+    if ([sh, sm, eh, em].some((n) => isNaN(n))) return false;
+    const startMins = sh * 60 + sm;
+    const endMins = eh * 60 + em;
+    return totalMins >= startMins && totalMins <= endMins;
+  });
+}
 
 /**
  * Calculates progressive late fee: ₹5 for first 15 mins overdue, +₹5 per additional 15 mins.
@@ -867,6 +887,29 @@ export async function checkAndExpireOrders(canteenId?: string): Promise<number> 
   }
 
   return expiredCount;
+}
+
+export async function updateCanteenPeakHours(
+  canteenId: string,
+  peakHours: PeakHourWindow[],
+  actor: { id: string; name: string; role: string }
+): Promise<void> {
+  await updateDoc(doc(db, 'canteens', canteenId), {
+    peak_hours: peakHours,
+    updated_at: new Date().toISOString(),
+  });
+  await recordAuditLog({
+    actor_id: actor.id,
+    actor_name_snapshot: actor.name,
+    actor_role: actor.role,
+    action: 'CANTEEN_PEAK_HOURS_UPDATED',
+    entity_type: 'canteen',
+    entity_id: canteenId,
+    canteen_id: canteenId,
+    description: `Updated peak hours (${peakHours.length} window(s))`,
+    before_data: null,
+    after_data: { peak_hours: peakHours },
+  });
 }
 
 // ==========================================

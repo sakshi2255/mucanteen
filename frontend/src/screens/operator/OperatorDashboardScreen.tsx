@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { View, Text, ScrollView, TouchableOpacity, Switch } from 'react-native';
+import {
+  View,
+  Text,
+  ScrollView,
+  TouchableOpacity,
+  Switch,
+  Modal,
+  Platform,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import DateTimePicker, { DateTimePickerEvent } from '@react-native-community/datetimepicker';
 import {
   ListOrdered,
   UtensilsCrossed,
@@ -8,6 +17,9 @@ import {
   BarChart3,
   Zap,
   ShieldAlert,
+  Clock,
+  Plus,
+  X,
 } from 'lucide-react-native';
 import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../../config/firebaseConfig';
@@ -19,13 +31,28 @@ import {
   listenCanteens,
   toggleCanteenStatus,
   toggleRushModeOnlineOnly,
+  updateCanteenPeakHours,
 } from '../../services/firestoreService';
-import type { Canteen, Order } from '../../models/types';
+import type { Canteen, Order, PeakHourWindow } from '../../models/types';
 import { styles } from '../../styles/operator/OperatorDashboardStyles';
 
 interface OperatorDashboardScreenProps {
   navigation: any;
 }
+
+const toHHMM = (date: Date): string =>
+  `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+
+const formatHHMMTo12Hour = (hhmm: string): string => {
+  const [hStr, mStr] = (hhmm || '00:00').split(':');
+  let h = parseInt(hStr, 10);
+  const m = parseInt(mStr, 10);
+  if (isNaN(h) || isNaN(m)) return hhmm;
+  const ampm = h >= 12 ? 'PM' : 'AM';
+  h = h % 12;
+  if (h === 0) h = 12;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')} ${ampm}`;
+};
 
 export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = ({ navigation }) => {
   const { user } = useAuth();
@@ -34,6 +61,20 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
 
   const [canteen, setCanteen] = useState<Canteen | null>(null);
   const [orders, setOrders] = useState<Order[]>([]);
+
+  // Peak Hours Modal state
+  const [peakModalVisible, setPeakModalVisible] = useState(false);
+  const [peakStartDate, setPeakStartDate] = useState<Date>(() => {
+    const d = new Date();
+    d.setHours(12, 30, 0, 0);
+    return d;
+  });
+  const [peakEndDate, setPeakEndDate] = useState<Date>(() => {
+    const d = new Date();
+    d.setHours(13, 30, 0, 0);
+    return d;
+  });
+  const [activePickerField, setActivePickerField] = useState<'start' | 'end' | null>(null);
 
   useEffect(() => {
     const unsubCanteens = listenCanteens((list) => {
@@ -101,6 +142,58 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
     }
   };
 
+  const handlePeakTimeChange = (event: DateTimePickerEvent, selected?: Date) => {
+    if (Platform.OS === 'android') {
+      setActivePickerField(null);
+    }
+    if (event.type === 'set' && selected) {
+      if (activePickerField === 'start') setPeakStartDate(selected);
+      if (activePickerField === 'end') setPeakEndDate(selected);
+    }
+  };
+
+  const handleAddPeakHour = async () => {
+    if (!canteen) return;
+    const startMins = peakStartDate.getHours() * 60 + peakStartDate.getMinutes();
+    const endMins = peakEndDate.getHours() * 60 + peakEndDate.getMinutes();
+
+    if (endMins <= startMins) {
+      showToast('End time must be after start time.', 'error', 'Invalid Window');
+      return;
+    }
+
+    const newWindow: PeakHourWindow = {
+      start: toHHMM(peakStartDate),
+      end: toHHMM(peakEndDate),
+    };
+    const existing = canteen.peak_hours || [];
+    const updated = [...existing, newWindow];
+
+    try {
+      await updateCanteenPeakHours(canteen.canteen_id, updated, actor);
+      setPeakModalVisible(false);
+      setActivePickerField(null);
+      showToast(
+        `Peak hour ${formatHHMMTo12Hour(newWindow.start)} – ${formatHHMMTo12Hour(newWindow.end)} added.`,
+        'success',
+        'Peak Hours Updated'
+      );
+    } catch {
+      showToast('Could not save peak hours.', 'error');
+    }
+  };
+
+  const handleRemovePeakHour = async (indexToRemove: number) => {
+    if (!canteen) return;
+    const updated = (canteen.peak_hours || []).filter((_, idx) => idx !== indexToRemove);
+    try {
+      await updateCanteenPeakHours(canteen.canteen_id, updated, actor);
+      showToast('Peak hour window removed.', 'info');
+    } catch {
+      showToast('Could not remove peak hour.', 'error');
+    }
+  };
+
   const isBusyShieldPaused = !canteen?.is_open && !!canteen?.auto_paused_until;
 
   const pendingCount = useMemo(
@@ -131,6 +224,8 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
     () => validRevenueOrders.reduce((sum, o) => sum + (Number(o.total) || 0), 0),
     [validRevenueOrders]
   );
+
+  const peakHoursList = canteen?.peak_hours || [];
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -209,6 +304,48 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
               thumbColor={canteen?.rush_mode_online_only ? '#D97706' : '#94A3B8'}
             />
           </View>
+
+          <View style={styles.toggleDivider} />
+
+          {/* Peak Hours Manager */}
+          <View style={styles.peakHeaderRow}>
+            <View style={styles.toggleTextCol}>
+              <View style={styles.toggleTitleRow}>
+                <Clock size={14} color={colors.primaryDark} />
+                <Text style={styles.toggleTitle}>Peak Hours (35m Preorder Lead)</Text>
+              </View>
+              <Text style={styles.toggleSubtitle}>
+                Preorders in these windows release 35 mins early (20 mins otherwise)
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={styles.addPeakBtn}
+              onPress={() => setPeakModalVisible(true)}
+              activeOpacity={0.8}
+            >
+              <Plus size={13} color={colors.primaryDark} />
+              <Text style={styles.addPeakBtnText}>Add</Text>
+            </TouchableOpacity>
+          </View>
+
+          {peakHoursList.length === 0 ? (
+            <Text style={styles.peakEmptyText}>
+              No peak hours set. Tap Add to define your break-time rush windows.
+            </Text>
+          ) : (
+            <View style={styles.peakChipsWrap}>
+              {peakHoursList.map((win, idx) => (
+                <View key={`${win.start}-${win.end}-${idx}`} style={styles.peakChip}>
+                  <Text style={styles.peakChipText}>
+                    {formatHHMMTo12Hour(win.start)} – {formatHHMMTo12Hour(win.end)}
+                  </Text>
+                  <TouchableOpacity onPress={() => handleRemovePeakHour(idx)}>
+                    <X size={13} color="#9A3412" />
+                  </TouchableOpacity>
+                </View>
+              ))}
+            </View>
+          )}
         </View>
 
         <View style={styles.metricsGrid}>
@@ -281,6 +418,86 @@ export const OperatorDashboardScreen: React.FC<OperatorDashboardScreenProps> = (
           onPress={() => navigation.navigate('OperatorReports')}
         />
       </ScrollView>
+
+      {/* Add Peak Hour Modal */}
+      <Modal
+        visible={peakModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          setPeakModalVisible(false);
+          setActivePickerField(null);
+        }}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Add Peak Hour Window</Text>
+              <TouchableOpacity
+                onPress={() => {
+                  setPeakModalVisible(false);
+                  setActivePickerField(null);
+                }}
+              >
+                <X size={20} color={colors.textSecondary} />
+              </TouchableOpacity>
+            </View>
+            <Text style={styles.modalSub}>
+              Scheduled preorders inside this window will be released to your queue 35 mins before
+              pickup time.
+            </Text>
+
+            <Text style={styles.timePickerLabel}>Start Time</Text>
+            <TouchableOpacity
+              style={styles.timePickerRowBtn}
+              onPress={() => setActivePickerField('start')}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.timePickerRowValue}>
+                {formatHHMMTo12Hour(toHHMM(peakStartDate))}
+              </Text>
+              <Text style={styles.timePickerRowAction}>CHANGE</Text>
+            </TouchableOpacity>
+
+            <Text style={styles.timePickerLabel}>End Time</Text>
+            <TouchableOpacity
+              style={styles.timePickerRowBtn}
+              onPress={() => setActivePickerField('end')}
+              activeOpacity={0.8}
+            >
+              <Text style={styles.timePickerRowValue}>
+                {formatHHMMTo12Hour(toHHMM(peakEndDate))}
+              </Text>
+              <Text style={styles.timePickerRowAction}>CHANGE</Text>
+            </TouchableOpacity>
+
+            {activePickerField !== null && (
+              <DateTimePicker
+                value={activePickerField === 'start' ? peakStartDate : peakEndDate}
+                mode="time"
+                is24Hour={false}
+                display={Platform.OS === 'ios' ? 'spinner' : 'default'}
+                onChange={handlePeakTimeChange}
+              />
+            )}
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.modalCancelBtn}
+                onPress={() => {
+                  setPeakModalVisible(false);
+                  setActivePickerField(null);
+                }}
+              >
+                <Text style={styles.modalCancelText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={styles.modalSaveBtn} onPress={handleAddPeakHour}>
+                <Text style={styles.modalSaveText}>Save Window</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 };
