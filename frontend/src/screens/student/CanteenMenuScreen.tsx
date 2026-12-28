@@ -31,6 +31,7 @@ export const CanteenMenuScreen: React.FC<CanteenMenuScreenProps> = ({ route, nav
 
   useEffect(() => {
     if (!canteen?.canteen_id) return;
+    setSelectedCategory('all');
     const unsubMenu = listenMenuItems(canteen.canteen_id, (items) => setMenuItems(items));
     const unsubCats = listenCategories((cats) => setCategories(cats));
     return () => {
@@ -41,15 +42,35 @@ export const CanteenMenuScreen: React.FC<CanteenMenuScreenProps> = ({ route, nav
 
   const categoryItemCounts = useMemo(() => {
     const counts: Record<string, number> = { all: menuItems.length };
-    for (const cat of categories) {
-      if (cat.menu_category_id !== 'all') {
-        counts[cat.menu_category_id] = menuItems.filter(
-          (i) => i.menu_category_id === cat.menu_category_id
-        ).length;
-      }
+    for (const item of menuItems) {
+      counts[item.menu_category_id] = (counts[item.menu_category_id] || 0) + 1;
     }
     return counts;
-  }, [menuItems, categories]);
+  }, [menuItems]);
+
+  // Only keep "All Items" + categories that actually have items in this canteen
+  const visibleCategories = useMemo(() => {
+    return categories.filter(
+      (cat) => cat.menu_category_id === 'all' || (categoryItemCounts[cat.menu_category_id] || 0) > 0
+    );
+  }, [categories, categoryItemCounts]);
+
+  useEffect(() => {
+    if (
+      selectedCategory !== 'all' &&
+      !visibleCategories.some((cat) => cat.menu_category_id === selectedCategory)
+    ) {
+      setSelectedCategory('all');
+    }
+  }, [visibleCategories, selectedCategory]);
+
+  const activeCategoryLabel = useMemo(() => {
+    if (selectedCategory === 'all') return 'All Dishes';
+    return (
+      visibleCategories.find((cat) => cat.menu_category_id === selectedCategory)?.category_name ||
+      'All Dishes'
+    );
+  }, [selectedCategory, visibleCategories]);
 
   const filteredItems = useMemo(() => {
     return menuItems.filter((item) => {
@@ -193,7 +214,7 @@ export const CanteenMenuScreen: React.FC<CanteenMenuScreenProps> = ({ route, nav
               </Text>
             </TouchableOpacity>
 
-            {categories.map((cat) => (
+            {visibleCategories.map((cat) => (
               <TouchableOpacity
                 key={cat.menu_category_id}
                 style={[
@@ -219,7 +240,9 @@ export const CanteenMenuScreen: React.FC<CanteenMenuScreenProps> = ({ route, nav
         <View style={styles.section}>
           <View style={styles.sectionTitleRow}>
             <Flame size={18} color={colors.primary} />
-            <Text style={styles.sectionTitle}>All Dishes ({filteredItems.length})</Text>
+            <Text style={styles.sectionTitle}>
+              {activeCategoryLabel} ({filteredItems.length})
+            </Text>
           </View>
 
           {filteredItems.length === 0 ? (
@@ -247,7 +270,7 @@ export const CanteenMenuScreen: React.FC<CanteenMenuScreenProps> = ({ route, nav
       <FloatingCategoryModal
         visible={modalVisible}
         onToggleVisible={() => setModalVisible((prev) => !prev)}
-        categories={categories}
+        categories={visibleCategories}
         categoryItemCounts={categoryItemCounts}
         selectedCategoryId={selectedCategory}
         onSelectCategory={(catId) => setSelectedCategory(catId)}
