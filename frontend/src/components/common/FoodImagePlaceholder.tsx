@@ -1,20 +1,14 @@
-import React from 'react';
-import { View, Text } from 'react-native';
-import { 
-  Utensils, 
-  Coffee, 
-  Pizza, 
-  Soup, 
-  Sandwich, 
-  Flame, 
-  Cookie,
-  Apple
-} from 'lucide-react-native';
+import React, { useState, useEffect } from 'react';
+import { View, Text, Image } from 'react-native';
+import { Utensils, Coffee, Pizza, Soup, Sandwich, Flame } from 'lucide-react-native';
 import { colors } from '../../config/theme';
+import { getFoodImageSource } from '../../config/foodImages';
 import { styles } from '../../styles/comman/FoodImagePlaceholderStyles';
 
 interface FoodImagePlaceholderProps {
   placeholderKey: string;
+  itemName?: string;
+  imageUrl?: string | null;
   isVeg?: boolean;
   size?: 'small' | 'medium' | 'large';
   style?: object;
@@ -22,13 +16,22 @@ interface FoodImagePlaceholderProps {
 
 export const FoodImagePlaceholder: React.FC<FoodImagePlaceholderProps> = ({
   placeholderKey,
+  itemName,
+  imageUrl,
   isVeg = true,
   size = 'medium',
   style,
 }) => {
-  // Determine placeholder style and icon based on food type
+  const [imageError, setImageError] = useState(false);
+
+  const resolvedSource = getFoodImageSource(itemName, placeholderKey, imageUrl);
+
+  useEffect(() => {
+    setImageError(false);
+  }, [itemName, placeholderKey, imageUrl]);
+
   const getIconAndBg = () => {
-    switch (placeholderKey.toLowerCase()) {
+    switch ((placeholderKey || '').toLowerCase()) {
       case 'chai':
       case 'coldcoffee':
       case 'coffee':
@@ -84,32 +87,54 @@ export const FoodImagePlaceholder: React.FC<FoodImagePlaceholderProps> = ({
   const { icon, bgColor, tag } = getIconAndBg();
 
   const containerSizes = {
-    small: { height: 75, width: 75 },
-    medium: { height: 110, width: '100%' as const },
-    large: { height: 160, width: '100%' as const },
+    small: { height: 85, width: 85 },
+    medium: { height: 130, width: '100%' as const },
+    large: { height: 190, width: '100%' as const },
   };
 
   return (
-    <View style={[styles.container, containerSizes[size], { backgroundColor: bgColor }, style]}>
+    <View
+      style={[
+        styles.container,
+        containerSizes[size],
+        { backgroundColor: bgColor, overflow: 'hidden' },
+        style,
+      ]}
+    >
+      {!imageError ? (
+        <Image
+          source={resolvedSource}
+          style={{ width: '100%', height: '100%' }}
+          resizeMode="cover"
+          onError={() => setImageError(true)}
+        />
+      ) : (
+        <>
+          <View style={styles.iconWrapper}>{icon}</View>
+          {size !== 'small' && (
+            <View style={styles.tagBadge}>
+              <Text style={styles.tagText}>{tag}</Text>
+            </View>
+          )}
+        </>
+      )}
+
       {/* Pure Veg / Non-Veg Indicator Badge */}
       <View style={styles.vegIndicatorBadge}>
-        <View style={[styles.vegOuter, { borderColor: isVeg ? colors.vegColor : colors.nonVegColor }]}>
-          <View style={[styles.vegInnerDot, { backgroundColor: isVeg ? colors.vegColor : colors.nonVegColor }]} />
+        <View
+          style={[
+            styles.vegOuter,
+            { borderColor: isVeg ? colors.vegColor : colors.nonVegColor },
+          ]}
+        >
+          <View
+            style={[
+              styles.vegInnerDot,
+              { backgroundColor: isVeg ? colors.vegColor : colors.nonVegColor },
+            ]}
+          />
         </View>
       </View>
-
-      {/* Main Vector Food Icon */}
-      <View style={styles.iconWrapper}>
-        {icon}
-      </View>
-
-      {/* Subtle Tag */}
-      {size !== 'small' && (
-        <View style={styles.tagBadge}>
-          <Text style={styles.tagText}>{tag}</Text>
-        </View>
-      )}
     </View>
   );
 };
-

@@ -1,6 +1,6 @@
 import React from 'react';
 import { View, Text, TouchableOpacity } from 'react-native';
-import { Plus, Minus } from 'lucide-react-native';
+import { Plus, Minus, Sparkles } from 'lucide-react-native';
 import { FoodImagePlaceholder } from './FoodImagePlaceholder';
 import type { MenuItem } from '../../models/types';
 import { styles } from '../../styles/comman/FoodCardStyles';
@@ -27,14 +27,19 @@ export const FoodCard: React.FC<FoodCardProps> = ({
       <View style={styles.imageSection}>
         <FoodImagePlaceholder
           placeholderKey={item.placeholder_key}
+          itemName={item.item_name}
+          imageUrl={item.image_url}
           isVeg={item.is_veg}
           size="medium"
         />
-        <View style={styles.vegIndicatorBadge}>
-          <View style={[styles.vegOuter, item.is_veg ? styles.vegOuterGreen : styles.vegOuterRed]}>
-            <View style={[styles.vegInnerDot, item.is_veg ? styles.vegInnerGreen : styles.vegInnerRed]} />
+
+        {item.is_popular && isAvailable && (
+          <View style={styles.popularBadge}>
+            <Sparkles size={10} color="#FFFFFF" />
+            <Text style={styles.popularBadgeText}>POPULAR</Text>
           </View>
-        </View>
+        )}
+
         {!isAvailable && (
           <View style={styles.soldOutOverlay}>
             <Text style={styles.soldOutText}>SOLD OUT</Text>
@@ -44,30 +49,47 @@ export const FoodCard: React.FC<FoodCardProps> = ({
 
       <View style={styles.detailsContainer}>
         <View>
-          <Text style={styles.itemName} numberOfLines={2}>{item.item_name}</Text>
-          {item.ingredients && (
+          <Text style={styles.itemName} numberOfLines={2}>
+            {item.item_name}
+          </Text>
+          {item.ingredients ? (
             <Text style={styles.ingredientsText} numberOfLines={1}>
               {item.ingredients}
             </Text>
-          )}
+          ) : null}
         </View>
 
         <View style={styles.bottomRow}>
-          <Text style={styles.priceText}>₹{item.price}</Text>
+          <View style={styles.pricePill}>
+            <Text style={styles.priceText}>₹{item.price}</Text>
+          </View>
 
           {isAvailable ? (
             quantityInCart > 0 ? (
               <View style={styles.stepperContainer}>
-                <TouchableOpacity style={styles.stepperButton} onPress={() => onRemoveFromCart(item)} activeOpacity={0.7}>
+                <TouchableOpacity
+                  style={styles.stepperButton}
+                  onPress={() => onRemoveFromCart(item)}
+                  activeOpacity={0.7}
+                >
                   <Minus size={14} color="#FFFFFF" />
                 </TouchableOpacity>
                 <Text style={styles.stepperQuantity}>{quantityInCart}</Text>
-                <TouchableOpacity style={styles.stepperButton} onPress={() => onAddToCart(item)} activeOpacity={0.7}>
+                <TouchableOpacity
+                  style={styles.stepperButton}
+                  onPress={() => onAddToCart(item)}
+                  activeOpacity={0.7}
+                >
                   <Plus size={14} color="#FFFFFF" />
                 </TouchableOpacity>
               </View>
             ) : (
-              <TouchableOpacity style={styles.addButton} onPress={() => onAddToCart(item)} activeOpacity={0.8}>
+              <TouchableOpacity
+                style={styles.addButton}
+                onPress={() => onAddToCart(item)}
+                activeOpacity={0.85}
+              >
+                <Plus size={13} color="#FFFFFF" />
                 <Text style={styles.addButtonText}>ADD</Text>
               </TouchableOpacity>
             )
